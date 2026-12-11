@@ -7,26 +7,20 @@ const __dirname = path.dirname(__filename);
 const rootDir = path.resolve(__dirname, '..');
 const distDir = path.resolve(rootDir, 'dist');
 
-const DONATION_ROUTES = [
-  'pay',
-  'pay/thanks',
-  'donate',
-];
+const STATIC_SPA_ROUTES = ['pay', 'pay/thanks', 'donate'];
 
-function copyRecursiveSync(src, dest) {
-  const exists = fs.existsSync(src);
-  const stats = exists && fs.statSync(src);
-  const isDirectory = exists && stats.isDirectory();
-  if (isDirectory) {
-    if (!fs.existsSync(dest)) {
-      fs.mkdirSync(dest, { recursive: true });
-    }
-    fs.readdirSync(src).forEach((childItemName) => {
-      copyRecursiveSync(path.join(src, childItemName), path.join(dest, childItemName));
-    });
-  } else {
-    fs.copyFileSync(src, dest);
-  }
+function normalizeBasePath(rawBase) {
+  const trimmed = String(rawBase || '').trim();
+  if (!trimmed || trimmed === './' || trimmed === '.') return '';
+  let normalized = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+  if (!normalized.endsWith('/')) normalized += '/';
+  return normalized.replace(/\/+/g, '/');
+}
+
+function normalizePublicUrl(rawUrl) {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return '';
+  return trimmed.endsWith('/') ? trimmed : `${trimmed}/`;
 }
 
 async function runPostBuild() {
@@ -43,117 +37,43 @@ async function runPostBuild() {
     process.exit(1);
   }
 
-  const indexHtmlContent = fs.readFileSync(indexHtmlPath, 'utf-8');
+  let indexHtmlContent = fs.readFileSync(indexHtmlPath, 'utf-8');
 
-  // 1. Create .nojekyll in dist and root
+  const siteBasePath = normalizeBasePath(process.env.SITE_BASE_PATH || '');
+  if (siteBasePath) {
+    indexHtmlContent = indexHtmlContent.replace(
+      /<meta\s+name="app-base-path"\s+content="[^"]*"\s*\/?>/i,
+      `<meta name="app-base-path" content="${siteBasePath}" />`
+    );
+  }
+
+  const sitePublicUrl = normalizePublicUrl(process.env.SITE_PUBLIC_URL || '');
+  if (sitePublicUrl) {
+    indexHtmlContent = indexHtmlContent.replaceAll('https://funzytech.github.io/1-1/', sitePublicUrl);
+  }
+
+  fs.writeFileSync(indexHtmlPath, indexHtmlContent);
+
+  // 1. Ensure .nojekyll in dist so GitHub Pages serves all assets cleanly
   fs.writeFileSync(path.join(distDir, '.nojekyll'), '');
-  fs.writeFileSync(path.join(rootDir, '.nojekyll'), '');
 
-  // Mirror root index to 1-1/index.html
-  fs.mkdirSync(path.join(distDir, '1-1'), { recursive: true });
-  fs.mkdirSync(path.join(rootDir, '1-1'), { recursive: true });
-  fs.writeFileSync(path.join(distDir, '1-1', 'index.html'), indexHtmlContent);
-  fs.writeFileSync(path.join(rootDir, '1-1', 'index.html'), indexHtmlContent);
+  // 2. Write dist/404.html as a direct SPA copy of dist/index.html (no redirects or extra path segments)
+  fs.writeFileSync(path.join(distDir, '404.html'), indexHtmlContent);
 
-  // 2. Generate static pages for donation routes
-  for (const route of DONATION_ROUTES) {
+  // 3. Generate static route entry points inside dist/ only (keeps repository root clean)
+  for (const route of STATIC_SPA_ROUTES) {
     const distRouteDir = path.join(distDir, route);
-    const rootRouteDir = path.join(rootDir, route);
-    const dist11RouteDir = path.join(distDir, '1-1', route);
-    const root11RouteDir = path.join(rootDir, '1-1', route);
-
     fs.mkdirSync(distRouteDir, { recursive: true });
-    fs.mkdirSync(rootRouteDir, { recursive: true });
-    fs.mkdirSync(dist11RouteDir, { recursive: true });
-    fs.mkdirSync(root11RouteDir, { recursive: true });
-
     fs.writeFileSync(path.join(distRouteDir, 'index.html'), indexHtmlContent);
-    fs.writeFileSync(path.join(rootRouteDir, 'index.html'), indexHtmlContent);
-    fs.writeFileSync(path.join(dist11RouteDir, 'index.html'), indexHtmlContent);
-    fs.writeFileSync(path.join(root11RouteDir, 'index.html'), indexHtmlContent);
 
     if (!route.includes('/')) {
       fs.writeFileSync(path.join(distDir, `${route}.html`), indexHtmlContent);
-      fs.writeFileSync(path.join(rootDir, `${route}.html`), indexHtmlContent);
-      fs.writeFileSync(path.join(distDir, '1-1', `${route}.html`), indexHtmlContent);
-      fs.writeFileSync(path.join(rootDir, '1-1', `${route}.html`), indexHtmlContent);
-    }
-  }
-
-  // 3. SPA 404 handler preserving deep link route
-  const spa404Content = `<!DOCTYPE html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8">
-    <title>Funzy Tech | Book a Call</title>
-    <meta name="description" content="Your One-to-One Tech Consultation Starts Here." />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <script>
-      (function() {
-        var pathname = window.location.pathname || '';
-        var search = window.location.search || '';
-        var hash = window.location.hash || '';
-
-        var cleanPath = pathname;
-        if (cleanPath.indexOf('/1-1') === 0) {
-          cleanPath = cleanPath.slice(4);
-        }
-        cleanPath = cleanPath.replace(/^\\/+/, '');
-
-        var delim = search ? '&' : '?';
-        var redirectUrl = '/1-1/' + search + (cleanPath ? delim + 'route=' + encodeURIComponent(cleanPath) : '') + hash;
-        window.location.replace(redirectUrl);
-      })();
-    </script>
-    <meta http-equiv="refresh" content="0; url=/1-1/">
-  </head>
-  <body style="background-color: #d9c4a2; margin: 0; padding: 0;">
-    <div id="root"></div>
-  </body>
-</html>`;
-
-  fs.writeFileSync(path.join(distDir, '404.html'), spa404Content);
-  fs.writeFileSync(path.join(rootDir, '404.html'), spa404Content);
-
-  // 4. Sync compiled JS/CSS/image assets (skip unchanged files and public/assets/aistudio uploads)
-  const distAssetsDir = path.join(distDir, 'assets');
-  if (fs.existsSync(distAssetsDir)) {
-    const rootAssetsDir = path.join(rootDir, 'assets');
-    fs.mkdirSync(rootAssetsDir, { recursive: true });
-    for (const entry of fs.readdirSync(distAssetsDir)) {
-      if (entry === 'aistudio') continue;
-      const srcPath = path.join(distAssetsDir, entry);
-      const destPath = path.join(rootAssetsDir, entry);
-      const srcStat = fs.statSync(srcPath);
-      if (srcStat.isDirectory()) {
-        copyRecursiveSync(srcPath, destPath);
-      } else {
-        const needsCopy =
-          !fs.existsSync(destPath) || fs.statSync(destPath).size !== srcStat.size;
-        if (needsCopy) {
-          fs.copyFileSync(srcPath, destPath);
-        }
-      }
-    }
-  }
-
-  // 5. Copy lightweight social preview images only if missing or changed
-  const previewImages = ['whatsapp-preview.jpg', 'og-image-1200x630.jpg'];
-  for (const img of previewImages) {
-    const srcDist = path.join(distDir, img);
-    const destRoot = path.join(rootDir, img);
-    if (fs.existsSync(srcDist)) {
-      const needsCopy =
-        !fs.existsSync(destRoot) ||
-        fs.statSync(destRoot).size !== fs.statSync(srcDist).size;
-      if (needsCopy) {
-        fs.copyFileSync(srcDist, destRoot);
-      }
     }
   }
 
   console.log('GitHub Pages post-build preparation completed successfully:');
-  console.log(`- Generated static routes for ${DONATION_ROUTES.length} donation routes`);
+  console.log(`- Base path meta: ${siteBasePath || 'auto-detect at runtime'}`);
+  console.log(`- Generated SPA 404.html and ${STATIC_SPA_ROUTES.length} static route entry points in dist/`);
 }
 
 runPostBuild().catch((err) => {

@@ -108,12 +108,25 @@ const playCelebrationSound = () => {
   }
 };
 
-// Lightweight route helpers supporting both root (/) and GitHub Pages (/1-1)
+const KNOWN_APP_ROUTES = new Set(['pay', 'donate', 'admin', 'ft-3', 'vault', 'folder']);
+
+// Lightweight route helpers supporting root (/), GitHub Pages project sites (/<repo>), and user sites (/)
 function getBasePath(): string {
   if (typeof window === 'undefined') return '';
-  const pathname = window.location.pathname || '';
-  if (pathname.indexOf('/1-1') === 0 || window.location.hostname.includes('github.io')) {
-    return '/1-1';
+  const injected = (window as unknown as { __APP_BASE_PATH__?: string }).__APP_BASE_PATH__;
+  if (typeof injected === 'string' && injected.startsWith('/')) {
+    return injected.replace(/\/+$/, '');
+  }
+  const metaEl = document.querySelector('meta[name="app-base-path"]');
+  const metaBase = metaEl?.getAttribute('content')?.trim() || '';
+  if (metaBase.startsWith('/')) {
+    return metaBase.replace(/\/+$/, '');
+  }
+  if (window.location.hostname.includes('github.io')) {
+    const segs = (window.location.pathname || '/').split('/').filter(Boolean);
+    if (segs.length > 0 && !KNOWN_APP_ROUTES.has(segs[0].toLowerCase())) {
+      return `/${segs[0]}`;
+    }
   }
   return '';
 }

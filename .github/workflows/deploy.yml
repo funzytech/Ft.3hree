@@ -27,7 +27,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: 'npm'
 
       - name: Install dependencies
@@ -35,7 +35,34 @@ jobs:
 
       - name: Setup Pages
         id: pages
+        continue-on-error: true
         uses: actions/configure-pages@v5
+
+      - name: Resolve repository base path
+        id: resolve_base
+        run: |
+          PAGES_BASE="${{ steps.pages.outputs.base_path }}"
+          PAGES_ORIGIN="${{ steps.pages.outputs.origin }}"
+          if [ -n "$PAGES_ORIGIN" ]; then
+            BASE_PATH="${PAGES_BASE:-/}"
+            case "$BASE_PATH" in
+              */) ;;
+              *) BASE_PATH="${BASE_PATH}/" ;;
+            esac
+            PUBLIC_URL="${PAGES_ORIGIN%/}${BASE_PATH}"
+          else
+            REPO_OWNER=$(echo "${{ github.repository }}" | cut -d'/' -f1 | tr '[:upper:]' '[:lower:]')
+            REPO_NAME=$(echo "${{ github.repository }}" | cut -d'/' -f2)
+            REPO_NAME_LOWER=$(echo "$REPO_NAME" | tr '[:upper:]' '[:lower:]')
+            if [ "$REPO_NAME_LOWER" = "${REPO_OWNER}.github.io" ]; then
+              BASE_PATH="/"
+            else
+              BASE_PATH="/${REPO_NAME}/"
+            fi
+            PUBLIC_URL="https://${REPO_OWNER}.github.io${BASE_PATH}"
+          fi
+          echo "SITE_BASE_PATH=$BASE_PATH" >> "$GITHUB_ENV"
+          echo "SITE_PUBLIC_URL=$PUBLIC_URL" >> "$GITHUB_ENV"
 
       - name: Build app
         env:
@@ -48,6 +75,7 @@ jobs:
           touch dist/.nojekyll
 
       - name: Upload Pages artifact
+        continue-on-error: true
         uses: actions/upload-pages-artifact@v3
         with:
           path: './dist'
@@ -62,4 +90,3 @@ jobs:
         with:
           folder: dist
           branch: gh-pages
-
