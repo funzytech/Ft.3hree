@@ -141,18 +141,25 @@ db.exec(`
   );
 `);
 
-// Safe migration: ensure folders.slug exists for existing databases
+// Safe migration: ensure folders.slug, idempotency_key, and password_locked_at exist for existing databases
 try {
   const cols = db.prepare('PRAGMA table_info(folders)').all() as Array<{ name: string }>;
   if (!cols.some((c) => c.name === 'slug')) {
     db.exec('ALTER TABLE folders ADD COLUMN slug TEXT');
   }
+  if (!cols.some((c) => c.name === 'idempotency_key')) {
+    db.exec('ALTER TABLE folders ADD COLUMN idempotency_key TEXT');
+  }
+  if (!cols.some((c) => c.name === 'password_locked_at')) {
+    db.exec('ALTER TABLE folders ADD COLUMN password_locked_at TEXT');
+  }
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_folders_slug ON folders(slug) WHERE slug IS NOT NULL');
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_folders_idempotency ON folders(idempotency_key) WHERE idempotency_key IS NOT NULL');
 } catch {
   // Ignore if already migrated
 }
 
-const RESERVED_ROUTE_SLUGS = new Set([
+export const RESERVED_ROUTE_SLUGS = new Set([
   'new-folder',
   'view-folder',
   'pay',
@@ -177,35 +184,80 @@ export function slugifyFolderName(rawName: string): string {
   return cleaned || 'Folder';
 }
 
-function randomSlugSuffix(length = 4): string {
-  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  const bytes = crypto.randomBytes(length);
-  let out = '';
-  for (let i = 0; i < length; i++) {
-    out += alphabet[bytes[i] % alphabet.length];
+export function isFolderSlugAvailable(rawName: string, excludeFolderId?: string): {
+  available: boolean;
+  slug: string;
+  isReserved: boolean;
+} {
+  const trimmed = String(rawName || '').trim();
+  const slug = slugifyFolderName(trimmed);
+  const isReserved = RESERVED_ROUTE_SLUGS.has(slug.toLowerCase());
+  if (isReserved) {
+    return { available: false, slug, isReserved: true };
   }
-  return out;
+
+  const existing = excludeFolderId
+    ? (db
+        .prepare(
+          `SELECT id FROM folders
+           WHERE id != ?
+             AND (LOWER(slug) = LOWER(?) OR LOWER(name) = LOWER(?))`
+        )
+        .get(excludeFolderId, slug, trimmed) as { id: string } | undefined)
+    : (db
+        .prepare(
+          `SELECT id FROM folders
+           WHERE LOWER(slug) = LOWER(?) OR LOWER(name) = LOWER(?)`
+        )
+        .get(slug, trimmed) as { id: string } | undefined);
+
+  return {
+    available: !existing,
+    slug,
+    isReserved: false,
+  };
+}
+
+export function suggestDuplicateLastCharFolderName(rawName: string): {
+  name: string;
+  slug: string;
+} {
+  const baseName = String(rawName || '').trim().slice(0, 60) || 'Folder';
+  const baseSlug = slugifyFolderName(baseName);
+  const lastNameChar = baseName.slice(-1);
+  const repeatChar = /[a-zA-Z0-9]/.test(lastNameChar) ? lastNameChar : baseSlug.slice(-1) || 'a';
+
+  let candidateName = baseName;
+  let guard = 0;
+  while (guard < 25) {
+    candidateName = `${candidateName}${repeatChar}`.slice(0, 80);
+    const check = isFolderSlugAvailable(candidateName);
+    if (check.available) {
+      return { name: candidateName, slug: check.slug };
+    }
+    guard++;
+  }
+
+  let num = 2;
+  while (num < 9999) {
+    const fallbackName = `${baseName.slice(0, 74)}${num}`;
+    const check = isFolderSlugAvailable(fallbackName);
+    if (check.available) {
+      return { name: fallbackName, slug: check.slug };
+    }
+    num++;
+  }
+
+  const tsName = `${baseName.slice(0, 68)}${Date.now().toString(36).slice(-4)}`;
+  return { name: tsName, slug: slugifyFolderName(tsName) };
 }
 
 export function generateUniqueFolderSlug(name: string): string {
-  const base = slugifyFolderName(name);
-  let candidate = RESERVED_ROUTE_SLUGS.has(base.toLowerCase())
-    ? `${base}-${randomSlugSuffix(4)}`
-    : base;
-
-  let guard = 0;
-  while (
-    RESERVED_ROUTE_SLUGS.has(candidate.toLowerCase()) ||
-    db.prepare('SELECT id FROM folders WHERE LOWER(slug) = LOWER(?)').get(candidate)
-  ) {
-    candidate = `${base.slice(0, 52)}-${randomSlugSuffix(4)}`;
-    guard++;
-    if (guard > 20) {
-      candidate = `${base.slice(0, 44)}-${Date.now().toString(36).toUpperCase()}`;
-      break;
-    }
+  const initial = isFolderSlugAvailable(name);
+  if (initial.available) {
+    return initial.slug;
   }
-  return candidate;
+  return suggestDuplicateLastCharFolderName(name).slug;
 }
 
 /**
@@ -537,8 +589,8 @@ export async function verifySecret(plain: string, storedHash: string): Promise<b
 }
 
 export function evaluatePasswordStrength(pw: string): { valid: boolean; reason?: string } {
-  if (typeof pw !== 'string' || pw.length < 8 || pw.length > 128) {
-    return { valid: false, reason: 'Password must be between 8 and 128 characters.' };
+  if (typeof pw !== 'string' || pw.length < 6 || pw.length > 128) {
+    return { valid: false, reason: 'Password must be between 6 and 128 characters.' };
   }
   const hasLower = /[a-z]/.test(pw);
   const hasUpper = /[A-Z]/.test(pw);
@@ -546,7 +598,22 @@ export function evaluatePasswordStrength(pw: string): { valid: boolean; reason?:
   const hasSymbol = /[^A-Za-z0-9]/.test(pw);
   const score = [hasLower, hasUpper, hasDigit, hasSymbol].filter(Boolean).length;
   if (score < 3) {
-    return { valid: false, reason: 'Use at least 3 of: uppercase, lowercase, number, and symbol.' };
+    return { valid: false, reason: 'Include letters (uppercase & lowercase) with numbers or @ symbol (e.g. Shiv@27).' };
+  }
+  return { valid: true };
+}
+
+export function evaluateAdminPasscodeStrength(pw: string): { valid: boolean; reason?: string } {
+  if (typeof pw !== 'string' || pw.length < 8 || pw.length > 128) {
+    return { valid: false, reason: 'Admin passcode must be between 8 and 128 characters.' };
+  }
+  const hasLower = /[a-z]/.test(pw);
+  const hasUpper = /[A-Z]/.test(pw);
+  const hasDigit = /\d/.test(pw);
+  const hasSymbol = /[^A-Za-z0-9]/.test(pw);
+  const score = [hasLower, hasUpper, hasDigit, hasSymbol].filter(Boolean).length;
+  if (score < 3) {
+    return { valid: false, reason: 'Admin passcode needs at least 3 of: uppercase, lowercase, number, and symbol.' };
   }
   return { valid: true };
 }
@@ -614,13 +681,35 @@ export function verifyFolderSession(authHeader: string | undefined, folderId: st
   return payload;
 }
 
-export function issueAdminSession(): string {
-  const payload: AdminSessionPayload = {
+const ADMIN_PERSISTENT_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days persistent admin session
+
+export function issueAdminSession(method: 'passcode' | 'google' = 'passcode'): string {
+  const payload: AdminSessionPayload & { method?: string } = {
     role: 'admin',
+    method,
     exp: Date.now() + SESSION_TTL_MS,
     nonce: crypto.randomBytes(8).toString('hex'),
   };
   return signPayload(payload);
+}
+
+export function issuePersistentAdminCookieToken(method: 'passcode' | 'google' = 'passcode'): string {
+  const payload = {
+    role: 'admin',
+    method,
+    exp: Date.now() + ADMIN_PERSISTENT_TTL_MS,
+    nonce: crypto.randomBytes(8).toString('hex'),
+  };
+  return signPayload(payload);
+}
+
+export function verifyPersistentAdminCookieToken(token: string | undefined): { valid: boolean; method: 'passcode' | 'google' } {
+  if (!token) return { valid: false, method: 'passcode' };
+  const payload = verifySignedToken<AdminSessionPayload & { method?: string }>(token);
+  if (!payload || payload.role !== 'admin') {
+    return { valid: false, method: 'passcode' };
+  }
+  return { valid: true, method: payload.method === 'google' ? 'google' : 'passcode' };
 }
 
 export function verifyAdminSession(authHeader: string | undefined): boolean {
@@ -630,7 +719,112 @@ export function verifyAdminSession(authHeader: string | undefined): boolean {
   return Boolean(payload && payload.role === 'admin');
 }
 
-export function signDownloadUrlToken(fileId: string, folderId: string, mode: 'download' | 'preview'): {
+const ADMIN_GOOGLE_EMAIL = 'funzytechx@gmail.com';
+let cachedCerts: Record<string, string> = {};
+let cachedCertsExpiresAt = 0;
+
+function getFirebaseProjectId(): string {
+  try {
+    const cfgPath = path.resolve(ROOT_DIR, 'firebase-applet-config.json');
+    const raw = fs.readFileSync(cfgPath, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (typeof parsed?.projectId === 'string' && parsed.projectId.trim()) {
+      return parsed.projectId.trim();
+    }
+  } catch {}
+  return process.env.FIREBASE_PROJECT_ID || 'gen-lang-client-0113225813';
+}
+
+async function fetchFirebasePublicCerts(): Promise<Record<string, string>> {
+  if (Object.keys(cachedCerts).length > 0 && Date.now() < cachedCertsExpiresAt) {
+    return cachedCerts;
+  }
+  const resp = await fetch('https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com');
+  if (!resp.ok) {
+    throw new Error('Unable to fetch Firebase public verification certificates.');
+  }
+  const cacheControl = resp.headers.get('cache-control') || '';
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+  const maxAgeSec = maxAgeMatch ? Math.max(60, parseInt(maxAgeMatch[1], 10)) : 3600;
+  cachedCerts = (await resp.json()) as Record<string, string>;
+  cachedCertsExpiresAt = Date.now() + maxAgeSec * 1000;
+  return cachedCerts;
+}
+
+export async function verifyFirebaseAdminIdToken(idToken: string): Promise<{ valid: boolean; email?: string; error?: string }> {
+  if (typeof idToken !== 'string' || !idToken.trim()) {
+    return { valid: false, error: 'Missing Firebase ID token.' };
+  }
+  const segments = idToken.trim().split('.');
+  if (segments.length !== 3) {
+    return { valid: false, error: 'Malformed ID token.' };
+  }
+
+  const [headerB64, payloadB64, sigB64] = segments;
+  let header: { alg?: string; kid?: string };
+  let payload: {
+    aud?: string;
+    iss?: string;
+    sub?: string;
+    exp?: number;
+    iat?: number;
+    email?: string;
+    email_verified?: boolean;
+  };
+  try {
+    header = JSON.parse(Buffer.from(headerB64, 'base64url').toString('utf8'));
+    payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+  } catch {
+    return { valid: false, error: 'Invalid token encoding.' };
+  }
+
+  if (header.alg !== 'RS256' || !header.kid) {
+    return { valid: false, error: 'Unsupported token signature algorithm.' };
+  }
+
+  let certs = await fetchFirebasePublicCerts();
+  let cert = certs[header.kid];
+  if (!cert) {
+    cachedCertsExpiresAt = 0;
+    certs = await fetchFirebasePublicCerts();
+    cert = certs[header.kid];
+  }
+  if (!cert) {
+    return { valid: false, error: 'Signing key not found.' };
+  }
+
+  const verifier = crypto.createVerify('RSA-SHA256');
+  verifier.update(`${headerB64}.${payloadB64}`);
+  verifier.end();
+  const isSigValid = verifier.verify(cert, Buffer.from(sigB64, 'base64url'));
+  if (!isSigValid) {
+    return { valid: false, error: 'Invalid Firebase ID token signature.' };
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const projectId = getFirebaseProjectId();
+  if (payload.aud !== projectId) {
+    return { valid: false, error: 'Token audience mismatch.' };
+  }
+  if (payload.iss !== `https://securetoken.google.com/${projectId}`) {
+    return { valid: false, error: 'Token issuer mismatch.' };
+  }
+  if (!payload.sub || typeof payload.sub !== 'string') {
+    return { valid: false, error: 'Token subject missing.' };
+  }
+  if (typeof payload.exp !== 'number' || payload.exp <= nowSec) {
+    return { valid: false, error: 'Firebase session expired.' };
+  }
+  const email = (payload.email || '').toLowerCase().trim();
+  if (payload.email_verified !== true || email !== ADMIN_GOOGLE_EMAIL) {
+    return { valid: false, error: `Only verified admin Google account (${ADMIN_GOOGLE_EMAIL}) is authorized.` };
+  }
+  return { valid: true, email };
+}
+
+export type SignedStreamMode = 'download' | 'preview' | 'admin_download' | 'admin_preview';
+
+export function signDownloadUrlToken(fileId: string, folderId: string, mode: SignedStreamMode): {
   exp: number;
   sig: string;
 } {
@@ -643,7 +837,7 @@ export function signDownloadUrlToken(fileId: string, folderId: string, mode: 'do
 export function verifyDownloadUrlToken(
   fileId: string,
   folderId: string,
-  mode: 'download' | 'preview',
+  mode: SignedStreamMode,
   expStr: string,
   sigStr: string
 ): boolean {
@@ -903,7 +1097,7 @@ export async function claimFirstRunAdminPasscode(passcode: string): Promise<{ ok
   if (existing) {
     return { ok: false, error: 'Admin passcode has already been claimed.' };
   }
-  const strength = evaluatePasswordStrength(passcode);
+  const strength = evaluateAdminPasscodeStrength(passcode);
   if (!strength.valid) {
     return { ok: false, error: strength.reason };
   }

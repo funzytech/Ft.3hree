@@ -9,12 +9,14 @@ import {
   CHUNK_MAX_BYTES,
   FOLDER_QUOTA_BYTES,
   MAX_FILE_SIZE_BYTES,
+  RESERVED_ROUTE_SLUGS,
   VAULT_PATHS,
   checkRateLimit,
   claimFirstRunAdminPasscode,
   clearRateLimit,
   computeFileSha256,
   db,
+  evaluateAdminPasscodeStrength,
   evaluatePasswordStrength,
   generateUniqueFolderSlug,
   getAdminAuthStatus,
@@ -22,8 +24,10 @@ import {
   hashIp,
   hashSecret,
   inspectUploadedFileContent,
+  isFolderSlugAvailable,
   issueAdminSession,
   issueFolderSession,
+  issuePersistentAdminCookieToken,
   logAudit,
   logSystemError,
   logUploadFailure,
@@ -33,10 +37,14 @@ import {
   sanitizeFilename,
   scoreFolderSimilarity,
   signDownloadUrlToken,
+  slugifyFolderName,
+  suggestDuplicateLastCharFolderName,
   verifyAdminPasscode,
   verifyAdminSession,
   verifyDownloadUrlToken,
+  verifyFirebaseAdminIdToken,
   verifyFolderSession,
+  verifyPersistentAdminCookieToken,
   verifySecret,
 } from './server/vault.js';
 
@@ -94,6 +102,150 @@ function getClientIp(req: express.Request): string {
     return fwd.split(',')[0].trim();
   }
   return req.ip || req.socket.remoteAddress || 'unknown';
+}
+
+const ADMIN_COOKIE_NAME = 'ft3_admin_sess';
+const DEFAULT_PUBLIC_SITE_ORIGIN = 'https://funzytech.github.io/1-1';
+const SEO_TITLE = 'Shiv Kumar | Tech & Beyond';
+const SEO_DESCRIPTION = 'A Little Space, A Bigger Vision. Created with Purpose, Built for the Future.';
+const SEO_PROFILE_REL_PATH = '/assets/aistudio/IMG_20261210_192106_618f9b27.jpg';
+
+function parseCookies(req: express.Request): Record<string, string> {
+  const raw = req.headers.cookie;
+  const out: Record<string, string> = {};
+  if (!raw || typeof raw !== 'string') return out;
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) {
+      try {
+        out[key] = decodeURIComponent(val);
+      } catch {
+        out[key] = val;
+      }
+    }
+  }
+  return out;
+}
+
+function isSecureRequest(req: express.Request): boolean {
+  if (req.secure) return true;
+  const xfProto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+  return xfProto.includes('https');
+}
+
+function setAdminSessionCookie(req: express.Request, res: express.Response, method: 'passcode' | 'google'): void {
+  const token = issuePersistentAdminCookieToken(method);
+  const secure = isSecureRequest(req);
+  const attrs = secure
+    ? 'Path=/; Max-Age=604800; HttpOnly; Secure; SameSite=None; Partitioned'
+    : 'Path=/; Max-Age=604800; HttpOnly; SameSite=Lax';
+  res.setHeader('Set-Cookie', `${ADMIN_COOKIE_NAME}=${encodeURIComponent(token)}; ${attrs}`);
+}
+
+function clearAdminSessionCookie(req: express.Request, res: express.Response): void {
+  const secure = isSecureRequest(req);
+  const attrs = secure
+    ? 'Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned'
+    : 'Path=/; Max-Age=0; HttpOnly; SameSite=Lax';
+  res.setHeader('Set-Cookie', `${ADMIN_COOKIE_NAME}=; ${attrs}`);
+}
+
+function verifySameOriginAdminPost(req: express.Request): boolean {
+  const requestedWith = String(req.headers['x-requested-with'] || '');
+  const origin = String(req.headers.origin || '').trim();
+  if (origin) {
+    try {
+      const originHost = new URL(origin).host.toLowerCase();
+      const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase();
+      if (host && originHost !== host) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+  }
+  return requestedWith === 'FT3-Admin' || Boolean(origin);
+}
+
+function escapeHtmlAttr(val: string): string {
+  return val
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function resolvePublicBaseForSeo(req: express.Request): { canonicalOrigin: string; canonicalBase: string } {
+  const envUrl = String(process.env.SITE_PUBLIC_URL || '').trim().replace(/\/+$/, '');
+  if (/^https?:\/\//i.test(envUrl)) {
+    return { canonicalOrigin: envUrl, canonicalBase: envUrl };
+  }
+  const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+  const isLocalHost = !rawHost || /^(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$/i.test(rawHost);
+  if (!isLocalHost) {
+    const proto = isSecureRequest(req) ? 'https' : 'https';
+    const base = `${proto}://${rawHost}`;
+    return { canonicalOrigin: base, canonicalBase: base };
+  }
+  return {
+    canonicalOrigin: DEFAULT_PUBLIC_SITE_ORIGIN,
+    canonicalBase: DEFAULT_PUBLIC_SITE_ORIGIN,
+  };
+}
+
+function injectRouteSeoMetadata(html: string, req: express.Request): string {
+  const { canonicalBase } = resolvePublicBaseForSeo(req);
+  const rawPath = (req.originalUrl || req.url || '/').split('?')[0] || '/';
+  const cleanedPath = rawPath.replace(/^\/1-1(?=\/|$)/i, '') || '/';
+  const routeSuffix = cleanedPath === '/' ? '/' : cleanedPath;
+  const pageUrl = routeSuffix === '/' ? `${canonicalBase}/` : `${canonicalBase}${routeSuffix}`;
+  const imageUrl = `${canonicalBase}${SEO_PROFILE_REL_PATH}`;
+
+  return html
+    .replace(/<title>[\s\S]*?<\/title>/i, `<title>${escapeHtmlAttr(SEO_TITLE)}</title>`)
+    .replace(
+      /<meta\s+name="description"\s+content="[^"]*"\s*\/?>/i,
+      `<meta name="description" content="${escapeHtmlAttr(SEO_DESCRIPTION)}" />`
+    )
+    .replace(
+      /<meta\s+property="og:title"\s+content="[^"]*"\s*\/?>/i,
+      `<meta property="og:title" content="${escapeHtmlAttr(SEO_TITLE)}" />`
+    )
+    .replace(
+      /<meta\s+property="og:description"\s+content="[^"]*"\s*\/?>/i,
+      `<meta property="og:description" content="${escapeHtmlAttr(SEO_DESCRIPTION)}" />`
+    )
+    .replace(
+      /<meta\s+property="og:url"\s+content="[^"]*"\s*\/?>/i,
+      `<meta property="og:url" content="${escapeHtmlAttr(pageUrl)}" />`
+    )
+    .replace(
+      /<link\s+rel="canonical"\s+href="[^"]*"\s*\/?>/i,
+      `<link rel="canonical" href="${escapeHtmlAttr(pageUrl)}" />`
+    )
+    .replace(
+      /<meta\s+property="og:image"\s+content="[^"]*"\s*\/?>/i,
+      `<meta property="og:image" content="${escapeHtmlAttr(imageUrl)}" />`
+    )
+    .replace(
+      /<meta\s+property="og:image:secure_url"\s+content="[^"]*"\s*\/?>/i,
+      `<meta property="og:image:secure_url" content="${escapeHtmlAttr(imageUrl)}" />`
+    )
+    .replace(
+      /<meta\s+name="twitter:title"\s+content="[^"]*"\s*\/?>/i,
+      `<meta name="twitter:title" content="${escapeHtmlAttr(SEO_TITLE)}" />`
+    )
+    .replace(
+      /<meta\s+name="twitter:description"\s+content="[^"]*"\s*\/?>/i,
+      `<meta name="twitter:description" content="${escapeHtmlAttr(SEO_DESCRIPTION)}" />`
+    )
+    .replace(
+      /<meta\s+name="twitter:image"\s+content="[^"]*"\s*\/?>/i,
+      `<meta name="twitter:image" content="${escapeHtmlAttr(imageUrl)}" />`
+    );
 }
 
 function isValidFolderId(id: string): boolean {
@@ -396,6 +548,38 @@ async function startServer() {
     }
   });
 
+  app.get('/api/folders/check-username', (req, res) => {
+    try {
+      const name = typeof req.query.name === 'string' ? req.query.name.trim() : '';
+      if (name.length < 2 || name.length > 80) {
+        res.status(400).json({ error: 'Folder username must be 2 to 80 characters.' });
+        return;
+      }
+
+      const check = isFolderSlugAvailable(name);
+      if (check.available) {
+        res.json({
+          available: true,
+          slug: check.slug,
+          suggestedName: name,
+          suggestedSlug: check.slug,
+        });
+        return;
+      }
+
+      const suggestion = suggestDuplicateLastCharFolderName(name);
+      res.json({
+        available: false,
+        slug: check.slug,
+        suggestedName: suggestion.name,
+        suggestedSlug: suggestion.slug,
+      });
+    } catch (err) {
+      logSystemError('check_username', err);
+      res.status(500).json({ error: 'Could not check username availability.' });
+    }
+  });
+
   app.post('/api/folders', async (req, res) => {
     const ip = getClientIp(req);
     const rateKey = `create:${hashIp(ip)}`;
@@ -406,13 +590,42 @@ async function startServer() {
     }
 
     try {
-      const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+      const rawIdempotencyKey =
+        typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey.trim() : '';
+      const idempotencyKey = /^[a-zA-Z0-9_-]{8,80}$/.test(rawIdempotencyKey) ? rawIdempotencyKey : null;
+
+      if (idempotencyKey) {
+        const existingIdempotent = db
+          .prepare(
+            `SELECT id, slug, name, creator_name AS creatorName, created_at AS createdAt, quota_bytes AS quotaBytes
+             FROM folders WHERE idempotency_key = ? AND deleted_at IS NULL`
+          )
+          .get(idempotencyKey) as
+          | { id: string; slug: string; name: string; creatorName: string; createdAt: string; quotaBytes: number }
+          | undefined;
+        if (existingIdempotent) {
+          res.status(200).json({
+            folder: {
+              ...existingIdempotent,
+              slug: existingIdempotent.slug || existingIdempotent.id,
+              fileCount: 0,
+              usedBytes: 0,
+              passwordProtected: true,
+            },
+            sessionToken: null,
+          });
+          return;
+        }
+      }
+
+      const rawName = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
       const rawCreator = typeof req.body?.creatorName === 'string' ? req.body.creatorName.trim() : '';
       const creatorName = rawCreator.length >= 2 ? rawCreator.slice(0, 60) : 'FT.3';
       const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      const allowDuplicateSuffix = req.body?.allowDuplicateSuffix === true;
 
-      if (name.length < 2 || name.length > 80) {
-        res.status(400).json({ error: 'Folder name must be 2 to 80 characters.' });
+      if (rawName.length < 2 || rawName.length > 80) {
+        res.status(400).json({ error: 'Folder username must be 2 to 80 characters.' });
         return;
       }
 
@@ -422,8 +635,26 @@ async function startServer() {
         return;
       }
 
+      const check = isFolderSlugAvailable(rawName);
+      let finalName = rawName;
+      let slug = check.slug;
+
+      if (!check.available) {
+        const suggestion = suggestDuplicateLastCharFolderName(rawName);
+        if (!allowDuplicateSuffix) {
+          res.status(409).json({
+            error: 'Not Available',
+            code: 'NOT_AVAILABLE',
+            suggestedName: suggestion.name,
+            suggestedSlug: suggestion.slug,
+          });
+          return;
+        }
+        finalName = suggestion.name;
+        slug = suggestion.slug;
+      }
+
       const folderId = `fld_${crypto.randomBytes(6).toString('hex')}`;
-      const slug = generateUniqueFolderSlug(name);
       const creatorKey = `crt_${crypto.randomBytes(12).toString('base64url')}`;
       const recoveryKey = `rec_${crypto.randomBytes(16).toString('base64url')}`;
 
@@ -440,23 +671,35 @@ async function startServer() {
         db.prepare(
           `INSERT INTO folders (
             id, slug, name, creator_name, password_hash, creator_key_hash, recovery_key_hash,
-            quota_bytes, is_suspended, deleted_at, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)`
-        ).run(folderId, slug, name, creatorName, passwordHash, creatorKeyHash, recoveryKeyHash, FOLDER_QUOTA_BYTES, nowIso, nowIso);
+            quota_bytes, is_suspended, deleted_at, idempotency_key, password_locked_at, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?, ?)`
+        ).run(
+          folderId,
+          slug,
+          finalName,
+          creatorName,
+          passwordHash,
+          creatorKeyHash,
+          recoveryKeyHash,
+          FOLDER_QUOTA_BYTES,
+          idempotencyKey,
+          nowIso,
+          nowIso,
+          nowIso
+        );
         db.exec('COMMIT');
       } catch (txErr) {
         db.exec('ROLLBACK');
         throw txErr;
       }
 
-      const sessionToken = issueFolderSession(folderId, 'creator');
-      logAudit(folderId, 'creator', 'folder_created', `Folder "${name}" (${slug}) created`, ip);
+      logAudit(folderId, 'creator', 'folder_created', `Folder "${finalName}" (${slug}) created (strictly locked)`, ip);
 
       res.status(201).json({
         folder: {
           id: folderId,
           slug,
-          name,
+          name: finalName,
           creatorName,
           createdAt: nowIso,
           quotaBytes: FOLDER_QUOTA_BYTES,
@@ -464,9 +707,7 @@ async function startServer() {
           usedBytes: 0,
           passwordProtected: true,
         },
-        creatorKey,
-        recoveryKey,
-        sessionToken,
+        sessionToken: null,
       });
     } catch (err) {
       logSystemError('create_folder', err);
@@ -651,67 +892,10 @@ async function startServer() {
     }
   });
 
-  app.post('/api/folders/:folderId/recover-password', async (req, res) => {
-    const { folderId } = req.params;
-    if (!isValidFolderId(folderId)) {
-      res.status(404).json({ error: 'Folder not found.' });
-      return;
-    }
-
-    const ip = getClientIp(req);
-    const rateKey = `recover:${folderId}:${hashIp(ip)}`;
-    const rateCheck = checkRateLimit(rateKey);
-    if (!rateCheck.allowed) {
-      res.status(429).json({ error: `Locked temporarily. Try again in ${rateCheck.retryAfterSec}s.` });
-      return;
-    }
-
-    try {
-      const recoveryKey = typeof req.body?.recoveryKey === 'string' ? req.body.recoveryKey.trim() : '';
-      const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
-
-      const pwEval = evaluatePasswordStrength(newPassword);
-      if (!pwEval.valid) {
-        res.status(400).json({ error: pwEval.reason });
-        return;
-      }
-
-      const folder = db
-        .prepare('SELECT id, recovery_key_hash AS recoveryKeyHash, deleted_at AS deletedAt, is_suspended AS isSuspended FROM folders WHERE id = ?')
-        .get(folderId) as { id: string; recoveryKeyHash: string; deletedAt: string | null; isSuspended: number } | undefined;
-
-      if (!folder || folder.deletedAt || folder.isSuspended) {
-        res.status(404).json({ error: 'Folder unavailable.' });
-        return;
-      }
-
-      const ok = await verifySecret(recoveryKey, folder.recoveryKeyHash);
-      if (!ok) {
-        const fail = recordFailedAttempt(rateKey);
-        logAudit(folderId, 'recovery', 'recovery_failed', 'Invalid recovery key attempt', ip);
-        res.status(fail.locked ? 429 : 401).json({
-          error: fail.locked
-            ? `Too many invalid recovery attempts. Wait ${fail.retryAfterSec}s.`
-            : 'Invalid recovery key.',
-        });
-        return;
-      }
-
-      clearRateLimit(rateKey);
-      const nextHash = await hashSecret(newPassword);
-      db.prepare('UPDATE folders SET password_hash = ?, updated_at = ? WHERE id = ?').run(
-        nextHash,
-        new Date().toISOString(),
-        folderId
-      );
-
-      logAudit(folderId, 'creator', 'password_reset_recovery', 'Visitor password reset via recovery key', ip);
-      const sessionToken = issueFolderSession(folderId, 'creator');
-      res.json({ updated: true, role: 'creator', sessionToken });
-    } catch (err) {
-      logSystemError('recover_password', err);
-      res.status(500).json({ error: 'Could not reset password.' });
-    }
+  app.post('/api/folders/:folderId/recover-password', (_req, res) => {
+    res.status(403).json({
+      error: 'Password reset is restricted. Only an administrator can reset a forgotten folder password.',
+    });
   });
 
   app.post('/api/folders/:folderId/change-password', async (req, res) => {
@@ -1536,6 +1720,17 @@ async function startServer() {
     res.json(getAdminAuthStatus());
   });
 
+  app.get('/api/admin/session', (req, res) => {
+    const cookies = parseCookies(req);
+    const verified = verifyPersistentAdminCookieToken(cookies[ADMIN_COOKIE_NAME]);
+    if (!verified.valid) {
+      res.json({ authenticated: false, token: null, method: null });
+      return;
+    }
+    const token = issueAdminSession(verified.method);
+    res.json({ authenticated: true, token, method: verified.method });
+  });
+
   app.post('/api/admin/claim', async (req, res) => {
     const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode : '';
     const result = await claimFirstRunAdminPasscode(passcode);
@@ -1543,9 +1738,10 @@ async function startServer() {
       res.status(400).json({ error: result.error });
       return;
     }
-    const token = issueAdminSession();
+    const token = issueAdminSession('passcode');
+    setAdminSessionCookie(req, res, 'passcode');
     logAudit(null, 'admin', 'admin_claimed', 'First-run admin passcode claimed', getClientIp(req));
-    res.status(201).json({ token });
+    res.status(201).json({ token, method: 'passcode' });
   });
 
   app.post('/api/admin/login', async (req, res) => {
@@ -1567,9 +1763,44 @@ async function startServer() {
     }
 
     clearRateLimit(rateKey);
-    const token = issueAdminSession();
+    const token = issueAdminSession('passcode');
+    setAdminSessionCookie(req, res, 'passcode');
     logAudit(null, 'admin', 'admin_login', 'Admin console session opened', ip);
-    res.json({ token });
+    res.json({ token, method: 'passcode' });
+  });
+
+  app.post('/api/admin/google-login', async (req, res) => {
+    if (!verifySameOriginAdminPost(req)) {
+      res.status(403).json({ error: 'Cross-origin admin request rejected.' });
+      return;
+    }
+    const ip = getClientIp(req);
+    const rateKey = `admin_google:${hashIp(ip)}`;
+    const rateCheck = checkRateLimit(rateKey);
+    if (!rateCheck.allowed) {
+      res.status(429).json({ error: `Too many attempts. Wait ${rateCheck.retryAfterSec}s.` });
+      return;
+    }
+
+    const idToken = typeof req.body?.idToken === 'string' ? req.body.idToken : '';
+    const verified = await verifyFirebaseAdminIdToken(idToken);
+    if (!verified.valid) {
+      recordFailedAttempt(rateKey);
+      logAudit(null, 'admin', 'admin_google_login_failed', verified.error || 'Invalid Google admin token', ip);
+      res.status(401).json({ error: verified.error || 'Google Admin verification failed.' });
+      return;
+    }
+
+    clearRateLimit(rateKey);
+    const token = issueAdminSession('google');
+    setAdminSessionCookie(req, res, 'google');
+    logAudit(null, 'admin', 'admin_google_login', `Admin authenticated via Google (${verified.email})`, ip);
+    res.json({ token, method: 'google', email: verified.email });
+  });
+
+  app.post('/api/admin/logout', (req, res) => {
+    clearAdminSessionCookie(req, res);
+    res.json({ loggedOut: true });
   });
 
   app.get('/api/admin/overview', (req, res) => {
@@ -1601,11 +1832,12 @@ async function startServer() {
 
     const folders = db
       .prepare(
-        `SELECT f.id, f.name, f.creator_name AS creatorName, f.is_suspended AS isSuspended, f.suspend_reason AS suspendReason,
+        `SELECT f.id, COALESCE(f.slug, f.id) AS slug, f.name, f.creator_name AS creatorName,
+                f.is_suspended AS isSuspended, f.suspend_reason AS suspendReason,
                 f.deleted_at AS deletedAt, f.created_at AS createdAt,
                 (SELECT COUNT(*) FROM files fl WHERE fl.folder_id = f.id AND fl.deleted_at IS NULL) AS fileCount,
                 (SELECT COALESCE(SUM(fl.size_bytes), 0) FROM files fl WHERE fl.folder_id = f.id AND fl.deleted_at IS NULL) AS usedBytes
-         FROM folders f ORDER BY f.created_at DESC LIMIT 50`
+         FROM folders f ORDER BY f.created_at DESC LIMIT 200`
       )
       .all();
 
@@ -1645,6 +1877,308 @@ async function startServer() {
       systemErrors,
       auditLogs,
     });
+  });
+
+  app.get('/api/admin/folders/:folderId/files', (req, res) => {
+    if (!verifyAdminSession(req.headers.authorization)) {
+      res.status(401).json({ error: 'Admin authorization required.' });
+      return;
+    }
+
+    const resolved = resolveFolderRowByIdOrSlug(req.params.folderId);
+    if (!resolved) {
+      res.status(404).json({ error: 'Folder not found.' });
+      return;
+    }
+
+    const files = db
+      .prepare(
+        `SELECT id, folder_id AS folderId, safe_name AS name, size_bytes AS sizeBytes,
+                detected_mime AS mimeType, sha256, SUBSTR(sha256, 1, 12) AS checksumShort,
+                deleted_at AS deletedAt, created_at AS createdAt, updated_at AS updatedAt
+         FROM files
+         WHERE folder_id = ?
+         ORDER BY created_at DESC`
+      )
+      .all(resolved.id);
+
+    res.json({
+      folder: {
+        id: resolved.id,
+        slug: resolved.slug || resolved.id,
+        name: resolved.name,
+        deletedAt: resolved.deletedAt,
+        isSuspended: Boolean(resolved.isSuspended),
+      },
+      files,
+    });
+  });
+
+  app.get('/api/admin/folders/:folderId/files/:fileId/sign', (req, res) => {
+    if (!verifyAdminSession(req.headers.authorization)) {
+      res.status(401).json({ error: 'Admin authorization required.' });
+      return;
+    }
+
+    const { folderId, fileId } = req.params;
+    const resolved = resolveFolderRowByIdOrSlug(folderId);
+    if (!resolved || !isValidFileId(fileId)) {
+      res.status(404).json({ error: 'File not found.' });
+      return;
+    }
+
+    const file = db
+      .prepare('SELECT id, safe_name AS name, detected_mime AS mimeType, size_bytes AS sizeBytes FROM files WHERE id = ? AND folder_id = ?')
+      .get(fileId, resolved.id) as { id: string; name: string; mimeType: string; sizeBytes: number } | undefined;
+
+    if (!file) {
+      res.status(404).json({ error: 'File not found.' });
+      return;
+    }
+
+    const mode = req.query.mode === 'preview' ? 'admin_preview' : 'admin_download';
+    const { exp, sig } = signDownloadUrlToken(fileId, resolved.id, mode);
+    const url = `/api/admin/files/${encodeURIComponent(fileId)}/stream?folderId=${encodeURIComponent(resolved.id)}&mode=${mode}&exp=${exp}&sig=${encodeURIComponent(sig)}`;
+    res.json({ url, expiresAt: exp, mimeType: file.mimeType, name: file.name, sizeBytes: file.sizeBytes });
+  });
+
+  app.get('/api/admin/files/:fileId/stream', (req, res) => {
+    const { fileId } = req.params;
+    const folderId = String(req.query.folderId || '');
+    const mode = req.query.mode === 'admin_preview' ? 'admin_preview' : 'admin_download';
+    const expStr = String(req.query.exp || '');
+    const sigStr = String(req.query.sig || '');
+
+    if (!isValidFileId(fileId) || !isValidFolderId(folderId)) {
+      res.status(404).json({ error: 'Not found.' });
+      return;
+    }
+
+    if (!verifyDownloadUrlToken(fileId, folderId, mode, expStr, sigStr)) {
+      res.status(403).json({ error: 'Signed admin file URL expired or invalid.' });
+      return;
+    }
+
+    const row = db
+      .prepare('SELECT safe_name AS name, storage_key AS storageKey, detected_mime AS mimeType, size_bytes AS sizeBytes FROM files WHERE id = ? AND folder_id = ?')
+      .get(fileId, folderId) as { name: string; storageKey: string; mimeType: string; sizeBytes: number } | undefined;
+
+    if (!row) {
+      res.status(404).json({ error: 'File unavailable.' });
+      return;
+    }
+
+    try {
+      const vaultPath = resolveConfinedPath(VAULT_PATHS.VAULT_DIR, row.storageKey);
+      if (!fs.existsSync(vaultPath)) {
+        res.status(404).json({ error: 'File data missing from storage.' });
+        return;
+      }
+
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('Content-Type', row.mimeType || 'application/octet-stream');
+      const disp = mode === 'admin_preview' ? 'inline' : 'attachment';
+      const safeHeaderName = row.name.replace(/["\\\r\n]/g, '_');
+      res.setHeader('Content-Disposition', `${disp}; filename="${safeHeaderName}"`);
+
+      const rangeHeader = req.headers.range;
+      if (rangeHeader && /^bytes=\d*-\d*$/.test(rangeHeader)) {
+        const [startStr, endStr] = rangeHeader.replace('bytes=', '').split('-');
+        const start = startStr ? parseInt(startStr, 10) : 0;
+        const end = endStr ? Math.min(parseInt(endStr, 10), row.sizeBytes - 1) : row.sizeBytes - 1;
+        if (start <= end && start < row.sizeBytes) {
+          res.status(206);
+          res.setHeader('Content-Range', `bytes ${start}-${end}/${row.sizeBytes}`);
+          res.setHeader('Accept-Ranges', 'bytes');
+          res.setHeader('Content-Length', String(end - start + 1));
+          fs.createReadStream(vaultPath, { start, end }).pipe(res);
+          return;
+        }
+      }
+
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Content-Length', String(row.sizeBytes));
+      fs.createReadStream(vaultPath).pipe(res);
+    } catch (err) {
+      logSystemError('admin_stream_file', err);
+      res.status(500).json({ error: 'Failed to stream file.' });
+    }
+  });
+
+  app.delete('/api/admin/folders/:folderId/files/:fileId', (req, res) => {
+    if (!verifyAdminSession(req.headers.authorization)) {
+      res.status(401).json({ error: 'Admin authorization required.' });
+      return;
+    }
+
+    const resolved = resolveFolderRowByIdOrSlug(req.params.folderId);
+    const { fileId } = req.params;
+    if (!resolved || !isValidFileId(fileId)) {
+      res.status(404).json({ error: 'File not found.' });
+      return;
+    }
+
+    const row = db
+      .prepare('SELECT id, safe_name AS name, storage_key AS storageKey FROM files WHERE id = ? AND folder_id = ?')
+      .get(fileId, resolved.id) as { id: string; name: string; storageKey: string } | undefined;
+
+    if (!row) {
+      res.status(404).json({ error: 'File not found.' });
+      return;
+    }
+
+    try {
+      const vp = resolveConfinedPath(VAULT_PATHS.VAULT_DIR, row.storageKey);
+      if (fs.existsSync(vp)) fs.unlinkSync(vp);
+    } catch {}
+
+    db.prepare('DELETE FROM files WHERE id = ? AND folder_id = ?').run(fileId, resolved.id);
+    logAudit(resolved.id, 'admin', 'admin_file_deleted', `Admin deleted "${row.name}"`, getClientIp(req));
+    res.json({ deleted: true });
+  });
+
+  app.patch('/api/admin/folders/:folderId', async (req, res) => {
+    if (!verifyAdminSession(req.headers.authorization)) {
+      res.status(401).json({ error: 'Admin authorization required.' });
+      return;
+    }
+
+    const resolved = resolveFolderRowByIdOrSlug(req.params.folderId);
+    if (!resolved) {
+      res.status(404).json({ error: 'Folder not found.' });
+      return;
+    }
+
+    try {
+      const nextName =
+        typeof req.body?.name === 'string' && req.body.name.trim().length > 0
+          ? req.body.name.trim()
+          : resolved.name;
+      if (nextName.length < 2 || nextName.length > 80) {
+        res.status(400).json({ error: 'Folder name must be 2 to 80 characters.' });
+        return;
+      }
+
+      const rawSlug =
+        typeof req.body?.slug === 'string' && req.body.slug.trim().length > 0
+          ? req.body.slug.trim()
+          : resolved.slug || resolved.id;
+      const cleanedSlug = slugifyFolderName(rawSlug);
+      if (cleanedSlug.length < 2 || cleanedSlug.length > 60) {
+        res.status(400).json({ error: 'Folder username/slug must be 2 to 60 valid characters.' });
+        return;
+      }
+      if (RESERVED_ROUTE_SLUGS.has(cleanedSlug.toLowerCase())) {
+        res.status(409).json({ error: `"${cleanedSlug}" is a reserved route.` });
+        return;
+      }
+      const slugClash = db
+        .prepare('SELECT id FROM folders WHERE id != ? AND LOWER(slug) = LOWER(?)')
+        .get(resolved.id, cleanedSlug) as { id: string } | undefined;
+      if (slugClash) {
+        res.status(409).json({ error: 'Another folder already uses that username/slug.' });
+        return;
+      }
+
+      const resetAuthorized = req.body?.resetPasswordAuthorized === true;
+      const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+      let passwordHashUpdate: string | null = null;
+      if (newPassword.length > 0) {
+        if (!resetAuthorized) {
+          res.status(400).json({ error: 'Explicit admin password reset authorization is required to change an existing password.' });
+          return;
+        }
+        const pwEval = evaluatePasswordStrength(newPassword);
+        if (!pwEval.valid) {
+          res.status(400).json({ error: pwEval.reason });
+          return;
+        }
+        passwordHashUpdate = await hashSecret(newPassword);
+      }
+
+      const nowIso = new Date().toISOString();
+      if (passwordHashUpdate) {
+        db.prepare('UPDATE folders SET name = ?, slug = ?, password_hash = ?, updated_at = ? WHERE id = ?').run(
+          nextName,
+          cleanedSlug,
+          passwordHashUpdate,
+          nowIso,
+          resolved.id
+        );
+      } else {
+        db.prepare('UPDATE folders SET name = ?, slug = ?, updated_at = ? WHERE id = ?').run(
+          nextName,
+          cleanedSlug,
+          nowIso,
+          resolved.id
+        );
+      }
+
+      const detailsParts: string[] = [];
+      if (nextName !== resolved.name) detailsParts.push(`name="${nextName}"`);
+      if (cleanedSlug !== (resolved.slug || resolved.id)) detailsParts.push(`slug="${cleanedSlug}"`);
+      if (passwordHashUpdate) detailsParts.push('password reset');
+
+      logAudit(
+        resolved.id,
+        'admin',
+        'admin_folder_updated',
+        detailsParts.length > 0 ? detailsParts.join(', ') : 'Admin updated folder details',
+        getClientIp(req)
+      );
+
+      res.json({
+        updated: true,
+        folder: {
+          id: resolved.id,
+          name: nextName,
+          slug: cleanedSlug,
+        },
+      });
+    } catch (err) {
+      logSystemError('admin_update_folder', err);
+      res.status(500).json({ error: 'Could not update folder.' });
+    }
+  });
+
+  app.delete('/api/admin/folders/:folderId', (req, res) => {
+    if (!verifyAdminSession(req.headers.authorization)) {
+      res.status(401).json({ error: 'Admin authorization required.' });
+      return;
+    }
+
+    const resolved = resolveFolderRowByIdOrSlug(req.params.folderId);
+    if (!resolved) {
+      res.status(404).json({ error: 'Folder not found.' });
+      return;
+    }
+
+    const files = db
+      .prepare('SELECT storage_key AS storageKey FROM files WHERE folder_id = ?')
+      .all(resolved.id) as Array<{ storageKey: string }>;
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare('DELETE FROM files WHERE folder_id = ?').run(resolved.id);
+      db.prepare('DELETE FROM upload_sessions WHERE folder_id = ?').run(resolved.id);
+      db.prepare('DELETE FROM abuse_reports WHERE folder_id = ?').run(resolved.id);
+      db.prepare('DELETE FROM folders WHERE id = ?').run(resolved.id);
+      db.exec('COMMIT');
+    } catch (txErr) {
+      db.exec('ROLLBACK');
+      throw txErr;
+    }
+
+    for (const fl of files) {
+      try {
+        const vp = resolveConfinedPath(VAULT_PATHS.VAULT_DIR, fl.storageKey);
+        if (fs.existsSync(vp)) fs.unlinkSync(vp);
+      } catch {}
+    }
+
+    logAudit(resolved.id, 'admin', 'admin_folder_deleted', `Admin permanently deleted folder "${resolved.name}"`, getClientIp(req));
+    res.json({ deleted: true });
   });
 
   app.post('/api/admin/folders/:folderId/suspend', (req, res) => {
@@ -1714,15 +2248,40 @@ async function startServer() {
         port,
         hmr: false,
       },
-      appType: 'spa',
+      appType: 'custom',
     });
     app.use(vite.middlewares);
+
+    app.use('*', async (req, res, next) => {
+      if (req.method !== 'GET' || req.originalUrl.startsWith('/api/')) {
+        return next();
+      }
+      const accept = String(req.headers.accept || '');
+      if (req.originalUrl.includes('.') && !accept.includes('text/html')) {
+        return next();
+      }
+      try {
+        const rawHtml = fs.readFileSync(path.resolve(__dirname, 'index.html'), 'utf8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
+        const withSeo = injectRouteSeoMetadata(transformed, req);
+        res.status(200).set({ 'Content-Type': 'text/html' }).end(withSeo);
+      } catch (err) {
+        vite.ssrFixStacktrace?.(err as Error);
+        next(err);
+      }
+    });
   } else {
     const distPath = path.resolve(__dirname, 'dist');
-    app.use('/1-1', express.static(distPath));
-    app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.resolve(distPath, 'index.html'));
+    app.use('/1-1', express.static(distPath, { index: false }));
+    app.use(express.static(distPath, { index: false }));
+    app.get('*', (req, res) => {
+      try {
+        const rawHtml = fs.readFileSync(path.resolve(distPath, 'index.html'), 'utf8');
+        const withSeo = injectRouteSeoMetadata(rawHtml, req);
+        res.status(200).set({ 'Content-Type': 'text/html' }).end(withSeo);
+      } catch {
+        res.sendFile(path.resolve(distPath, 'index.html'));
+      }
     });
   }
 

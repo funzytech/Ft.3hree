@@ -78,8 +78,8 @@
         },
         "verificationStatus": {
           "type": "string",
-          "enum": ["pending_verification", "verified"],
-          "description": "Verification status; client submissions must start as pending_verification"
+          "enum": ["pending_verification", "verified", "rejected", "suspended"],
+          "description": "Verification status; client submissions must start as pending_verification and only appear publicly once admin sets verified"
         },
         "publicConsent": {
           "type": "boolean",

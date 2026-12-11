@@ -6,6 +6,7 @@ import {
   DONATION_SUPPORTERS_COLLECTION,
   handleFirestoreError,
   OperationType,
+  SupporterVerificationStatus,
 } from '../firebase';
 
 export interface SupporterFeedItem {
@@ -13,7 +14,7 @@ export interface SupporterFeedItem {
   donorName: string;
   donorAvatar: string;
   amount: number;
-  verificationStatus: 'pending_verification' | 'verified';
+  verificationStatus: SupporterVerificationStatus;
   createdAtMs: number;
 }
 
@@ -21,8 +22,7 @@ const DISPLAY_INTERVAL_MS = 2600; // >= 1.5s clearly visible pause before vertic
 
 /**
  * Real-Time Live Homepage Supporter Activity Carousel backed by Firestore onSnapshot.
- * Syncs immediately across all mobile and desktop devices as soon as any supporter
- * voluntarily submits their name and photo (whether pending_verification or verified).
+ * Displays only supporters explicitly approved (`verified`) by the administrator.
  * Never populates dummy or fake entries.
  */
 export const DonationActivityCarousel: React.FC = () => {
@@ -33,6 +33,7 @@ export const DonationActivityCarousel: React.FC = () => {
   useEffect(() => {
     const q = query(
       collection(db, DONATION_SUPPORTERS_COLLECTION),
+      where('verificationStatus', '==', 'verified'),
       where('publicConsent', '==', true),
       limit(30)
     );
@@ -43,11 +44,13 @@ export const DonationActivityCarousel: React.FC = () => {
         const liveItems: SupporterFeedItem[] = [];
         snapshot.forEach((docSnap) => {
           const data = docSnap.data();
+          if (data?.verificationStatus !== 'verified' || data?.publicConsent !== true) {
+            return;
+          }
           const donorName = typeof data?.donorName === 'string' ? data.donorName.trim() : '';
           const donorAvatar = typeof data?.donorAvatar === 'string' ? data.donorAvatar.trim() : '';
           const amount = typeof data?.amount === 'number' && Number.isFinite(data.amount) ? data.amount : 0;
-          const verificationStatus =
-            data?.verificationStatus === 'verified' ? 'verified' : 'pending_verification';
+          const verificationStatus: SupporterVerificationStatus = 'verified';
 
           let createdAtMs = Date.now();
           if (data?.createdAt instanceof Timestamp) {

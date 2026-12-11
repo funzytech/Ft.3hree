@@ -7,16 +7,24 @@ import React, { useState, useEffect, useCallback } from 'react';
 import paperTexture from './assets/images/crumpled_paper_texture_1791451700388.jpg';
 import confetti from 'canvas-confetti';
 import { motion } from 'framer-motion';
-import { FolderOpen, FolderPlus, IndianRupee } from 'lucide-react';
+import { FolderOpen, FolderPlus, IndianRupee, Shield } from 'lucide-react';
 import { DonationCelebration } from './components/DonationCelebration';
 import { CreateFolderWizard } from './components/CreateFolderWizard';
 import { ViewFolderModal } from './components/ViewFolderModal';
 import { FolderExplorerModal } from './components/FolderExplorerModal';
 import { VaultAdminModal } from './components/VaultAdminModal';
 import { PaymentSectionModal } from './components/PaymentSectionModal';
+import { TopProgressBar } from './components/TopProgressBar';
+import {
+  getBasePath,
+  getProductionFolderShareUrl,
+  getProductionSiteOrigin,
+  RESERVED_APP_ROUTES,
+} from './utils/routing';
 
 const UPI_ID = 'FT.3hree@okaxis';
 const PROFILE_IMAGE_FILENAME = 'IMG_20261210_192106_618f9b27.jpg';
+const SEO_SITE_TITLE = 'Shiv Kumar | Tech & Beyond';
 
 const BUBBLES = [
   { id: 1, size: 48, left: '12%', duration: '28s', delay: '1.0s' },
@@ -108,42 +116,7 @@ const playCelebrationSound = () => {
   }
 };
 
-const RESERVED_APP_ROUTES = new Set([
-  'new-folder',
-  'view-folder',
-  'pay',
-  'donate',
-  'admin',
-  'api',
-  'assets',
-  'ft-3',
-  'vault',
-  'folder',
-  'thanks',
-  'index',
-  '404',
-]);
-
-// Lightweight route helpers supporting root (/), GitHub Pages project sites (/<repo>), and direct /<Folder-Slug>
-function getBasePath(): string {
-  if (typeof window === 'undefined') return '';
-  const injected = (window as unknown as { __APP_BASE_PATH__?: string }).__APP_BASE_PATH__;
-  if (typeof injected === 'string' && injected.startsWith('/')) {
-    return injected.replace(/\/+$/, '');
-  }
-  const metaEl = document.querySelector('meta[name="app-base-path"]');
-  const metaBase = metaEl?.getAttribute('content')?.trim() || '';
-  if (metaBase.startsWith('/')) {
-    return metaBase.replace(/\/+$/, '');
-  }
-  if (window.location.hostname.includes('github.io')) {
-    const segs = (window.location.pathname || '/').split('/').filter(Boolean);
-    if (segs.length > 0 && !RESERVED_APP_ROUTES.has(segs[0].toLowerCase())) {
-      return `/${segs[0]}`;
-    }
-  }
-  return '';
-}
+// Uses shared routing helpers from ./utils/routing
 
 function getCurrentRouteInfo(): {
   route: string;
@@ -207,11 +180,23 @@ function getCurrentRouteInfo(): {
   return { route: normalizedLower, folderId, adminFlag };
 }
 
+function syncDocumentSeoUrl(route: string): void {
+  if (typeof document === 'undefined') return;
+  document.title = SEO_SITE_TITLE;
+  const originBase = getProductionSiteOrigin();
+  const routeUrl = route === '/' ? `${originBase}/` : `${originBase}${route}`;
+  const ogUrl = document.querySelector('meta[property="og:url"]');
+  if (ogUrl) ogUrl.setAttribute('content', routeUrl);
+  const canonical = document.querySelector('link[rel="canonical"]');
+  if (canonical) canonical.setAttribute('href', routeUrl);
+}
+
 function syncBrowserUrl(route: string, replace = false): void {
   if (typeof window === 'undefined') return;
   try {
     const basePath = getBasePath();
     const normalized = route === '/' ? (basePath ? `${basePath}/` : '/') : `${basePath}${route}`;
+    syncDocumentSeoUrl(route);
     if (window.location.pathname === normalized && !window.location.search.includes('route=')) return;
     if (replace) {
       window.history.replaceState({ route }, '', normalized);
@@ -246,11 +231,9 @@ export default function App() {
     } catch {}
   }, []);
 
-  // Permanent direct root-level folder URL (https://<origin><base>/<Folder-Slug>)
+  // Permanent real production URL (https://funzytech.github.io/1-1/<USERNAME>)
   const getShareUrl = useCallback((slugOrId: string) => {
-    if (typeof window === 'undefined') return `/${slugOrId}`;
-    const base = getBasePath();
-    return `${window.location.origin}${base}/${encodeURIComponent(slugOrId)}`;
+    return getProductionFolderShareUrl(slugOrId);
   }, []);
 
   // Desktop vs Mobile/Tablet detection
@@ -597,6 +580,7 @@ export default function App() {
 
   return (
     <div className="relative min-h-screen w-full overflow-x-hidden bg-exact-warm flex flex-col items-center justify-center px-4 py-8">
+      <TopProgressBar fixed />
       {/* Aesthetic Parchment Paper Texture Layer */}
       <div
         className="pointer-events-none fixed -inset-4 bg-cover bg-center bg-no-repeat opacity-[0.24] mix-blend-multiply blur-[1px]"
@@ -636,13 +620,13 @@ export default function App() {
           initial={{ opacity: 0, y: 14, scale: 0.97 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
           transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
-          className="liquid-glass-menu w-full rounded-[32px] px-7 py-9 sm:px-9 sm:py-10 flex flex-col items-center text-center gap-5 shadow-[0_24px_54px_-12px_rgba(95,70,40,0.34)] border border-orange-400/20"
+          className="liquid-glass-menu w-full rounded-[32px] px-7 py-9 sm:px-9 sm:py-10 flex flex-col items-center text-center gap-5 shadow-[0_24px_54px_-12px_rgba(95,70,40,0.34)]"
         >
           <div className="glass-glow-rim" aria-hidden="true" />
 
           {/* Brand Emblem & Identity (FT.3hree · Shiv Kumar) */}
           <div className="flex flex-col items-center gap-3">
-            <div className="h-20 w-20 sm:h-22 sm:w-22 rounded-2xl bg-white/90 border-2 border-orange-500/35 shadow-[0_10px_24px_-6px_rgba(234,88,12,0.28)] overflow-hidden flex items-center justify-center p-0.5">
+            <div className="h-20 w-20 sm:h-22 sm:w-22 rounded-2xl bg-white/85 border border-white/95 shadow-[0_10px_24px_-6px_rgba(85,60,30,0.28)] overflow-hidden flex items-center justify-center p-0.5">
               {!logoError ? (
                 <img
                   src={profileImageSrc}
@@ -676,7 +660,7 @@ export default function App() {
             <button
               type="button"
               onClick={handleOpenCreateWizard}
-              className="w-full py-3.5 px-6 rounded-2xl bg-gradient-to-r from-[#FF8C00] via-[#ea580c] to-[#c2410c] hover:from-[#f97316] hover:to-[#9a3412] text-white font-['Outfit',sans-serif] font-extrabold text-base tracking-tight shadow-[0_12px_26px_-8px_rgba(234,88,12,0.52),inset_0_1px_1px_rgba(255,255,255,0.3)] active:scale-[0.98] transition-all duration-200 cursor-pointer border border-orange-300/40 inline-flex items-center justify-center gap-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ea580c]"
+              className="w-full py-3.5 px-6 rounded-2xl bg-gradient-to-b from-[#3a2210] via-[#2c1708] to-[#1e0f05] hover:from-[#472b15] hover:to-[#271508] text-[#fffaf2] font-['Outfit',sans-serif] font-extrabold text-base tracking-tight shadow-[0_12px_26px_-8px_rgba(38,20,8,0.52),inset_0_1px_1px_rgba(255,255,255,0.22)] active:scale-[0.98] transition-all duration-200 cursor-pointer border border-[#c7a77b]/40 inline-flex items-center justify-center gap-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#593e28]"
             >
               <FolderPlus className="h-5 w-5" />
               <span>Create New Folder</span>
@@ -685,52 +669,44 @@ export default function App() {
             <button
               type="button"
               onClick={handleOpenViewFolder}
-              className="w-full py-3 px-6 rounded-2xl bg-white/85 hover:bg-white text-[#2c1708] font-['Outfit',sans-serif] font-extrabold text-sm sm:text-[15px] tracking-tight shadow-[0_8px_20px_-6px_rgba(65,42,18,0.2)] active:scale-[0.98] transition-all duration-200 cursor-pointer border border-orange-500/30 hover:border-orange-500/60 inline-flex items-center justify-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ea580c]"
+              className="w-full py-3 px-6 rounded-2xl bg-white/80 hover:bg-white text-[#241407] font-['Outfit',sans-serif] font-extrabold text-sm sm:text-[15px] tracking-tight shadow-[0_8px_20px_-6px_rgba(65,42,18,0.2)] active:scale-[0.98] transition-all duration-200 cursor-pointer border border-[#a68d6a]/35 hover:border-[#6d5138]/55 inline-flex items-center justify-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#593e28]"
             >
-              <FolderOpen className="h-4 w-4 text-[#ea580c]" />
+              <FolderOpen className="h-4 w-4 text-[#593e28]" />
               <span>View Your Folders</span>
             </button>
 
             <button
               type="button"
               onClick={handleOpenDonateModal}
-              className="w-full py-2.5 px-6 rounded-2xl bg-orange-50/75 hover:bg-white text-[#9a3412] font-['Outfit',sans-serif] font-bold text-sm tracking-tight active:scale-[0.98] transition-all duration-200 cursor-pointer border border-orange-400/35 inline-flex items-center justify-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ea580c]"
+              className="w-full py-2.5 px-6 rounded-2xl bg-[#fffaf2]/80 hover:bg-white text-[#3a2210] font-['Outfit',sans-serif] font-bold text-sm tracking-tight active:scale-[0.98] transition-all duration-200 cursor-pointer border border-[#a68d6a]/35 inline-flex items-center justify-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#593e28]"
             >
-              <IndianRupee className="h-4 w-4 text-[#ea580c]" />
+              <IndianRupee className="h-4 w-4 text-[#593e28]" />
               <span>Payment Page</span>
             </button>
           </div>
         </motion.div>
 
-        {/* Quiet Footer Link */}
-        <footer className="mt-5 flex items-center justify-center gap-2.5 text-[11px] font-semibold text-[#6d5138]/85">
+        {/* Quiet Footer */}
+        <footer className="mt-5 flex items-center justify-center text-[11px] font-semibold text-[#6d5138]/85">
           <span>FT.3hree · Shiv Kumar</span>
-          <span aria-hidden="true">·</span>
-          <button
-            type="button"
-            onClick={handleOpenAdmin}
-            className="hover:text-[#ea580c] underline-offset-2 hover:underline cursor-pointer transition-colors"
-          >
-            Vault Admin
-          </button>
         </footer>
       </main>
 
-      {/* Bottom-Right Circular "Pay" Icon Button */}
+      {/* Bottom-Right Circular "Admin" Icon Button */}
       <button
         type="button"
-        onClick={handleOpenDonateModal}
-        aria-label="Open Payment Page"
-        title="Pay / Support Creator (Alt+P)"
-        className="fixed bottom-5 right-5 z-40 h-14 w-14 rounded-full bg-gradient-to-br from-[#FF8C00] via-[#ea580c] to-[#c2410c] hover:from-[#f97316] hover:to-[#9a3412] text-white border border-orange-200/60 shadow-[0_14px_30px_-6px_rgba(234,88,12,0.52),inset_0_1px_1px_rgba(255,255,255,0.35)] flex flex-col items-center justify-center gap-0.5 cursor-pointer active:scale-95 transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ea580c] focus-visible:ring-offset-2 focus-visible:ring-offset-[#e6d5b7]"
+        onClick={handleOpenAdmin}
+        aria-label="Open Admin Panel"
+        title="Admin Panel"
+        className="fixed bottom-5 right-5 z-40 h-14 w-14 rounded-full bg-gradient-to-br from-[#3a2210] via-[#2c1708] to-[#1e0f05] hover:from-[#472b15] hover:to-[#271508] text-[#fffaf2] border border-[#c7a77b]/50 shadow-[0_14px_30px_-6px_rgba(38,20,8,0.52),inset_0_1px_1px_rgba(255,255,255,0.28)] flex flex-col items-center justify-center gap-0.5 cursor-pointer active:scale-95 transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#593e28] focus-visible:ring-offset-2 focus-visible:ring-offset-[#e6d5b7]"
       >
-        <IndianRupee className="h-4 w-4 stroke-[2.5]" />
+        <Shield className="h-4 w-4 stroke-[2.2]" />
         <span className="font-['Outfit',sans-serif] font-extrabold text-[10px] leading-none tracking-wide">
-          Pay
+          Admin
         </span>
       </button>
 
-      {/* 4-Step Create Cloud Folder Wizard (/new-folder) */}
+      {/* Create Cloud Folder Wizard (/new-folder) */}
       {isCreateWizardOpen && (
         <CreateFolderWizard
           onClose={handleCloseCreateWizard}

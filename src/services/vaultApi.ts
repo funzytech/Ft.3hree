@@ -1,7 +1,20 @@
+import { beginGlobalLoad } from '../components/TopProgressBar';
 import {
+  adminDeletePublicFolderFromFirestore,
+  adminSyncPublicFolderUpdateToFirestore,
+  fetchPublicFolderBySlugOrIdFromFirestore,
   fetchPublicFoldersFromFirestore,
   syncPublicFolderToFirestore,
 } from '../firebase';
+
+async function withGlobalLoad<T>(fn: () => Promise<T>): Promise<T> {
+  const done = beginGlobalLoad();
+  try {
+    return await fn();
+  } finally {
+    done();
+  }
+}
 
 export interface PublicFolderItem {
   id: string;
@@ -14,6 +27,7 @@ export interface PublicFolderItem {
   usedBytes: number;
   passwordProtected: boolean;
   matchScore?: number;
+  staticFallback?: boolean;
 }
 
 const API_BASE = (
@@ -51,6 +65,7 @@ export interface AdminOverviewData {
   };
   folders: Array<{
     id: string;
+    slug: string;
     name: string;
     creatorName: string;
     isSuspended: number;
@@ -149,17 +164,16 @@ export function checkPasswordStrength(pw: string): {
   label: 'Too weak' | 'Fair' | 'Good' | 'Strong';
   valid: boolean;
 } {
-  if (!pw || pw.length < 8) {
+  if (!pw || pw.length < 6) {
     return { score: 0, label: 'Too weak', valid: false };
   }
   const checks = [/[a-z]/.test(pw), /[A-Z]/.test(pw), /\d/.test(pw), /[^A-Za-z0-9]/.test(pw)];
   const passed = checks.filter(Boolean).length;
-  const bonus = pw.length >= 12 ? 1 : 0;
-  const total = Math.min(4, passed + (passed >= 3 ? bonus : 0));
   if (passed < 3) return { score: 1, label: 'Too weak', valid: false };
-  if (total === 3) return { score: 3, label: 'Good', valid: true };
-  if (total >= 4) return { score: 4, label: 'Strong', valid: true };
-  return { score: 2, label: 'Fair', valid: true };
+  if (passed >= 4 || (passed >= 3 && pw.length >= 10)) {
+    return { score: 4, label: 'Strong', valid: true };
+  }
+  return { score: 3, label: 'Good', valid: true };
 }
 
 function getCryptoRandomInt(maxExclusive: number): number {
@@ -178,47 +192,71 @@ function getCryptoRandomInt(maxExclusive: number): number {
 }
 
 /**
- * Generates a cryptographically strong, truly random 16-character password
- * using window.crypto.getRandomValues (never deterministic, never repeats previousPassword).
+ * Generates an unpredictable, non-sequential 2-digit number using CSPRNG
+ * avoiding patterns like 12, 23, 34, 11, 22.
  */
-export function generateCryptographicPassword(previousPassword?: string): string {
-  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
-  const lower = 'abcdefghijkmnopqrstuvwxyz';
-  const digits = '23456789';
-  const symbols = '!@#$%^&*-_=+?';
-  const all = upper + lower + digits + symbols;
+function getRandomMemorableDigits(): string {
+  const pool = ['27', '38', '47', '48', '52', '58', '63', '69', '73', '74', '82', '84', '92', '95', '29', '37', '49', '57', '64', '79'];
+  return pool[getCryptoRandomInt(pool.length)];
+}
 
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const chars: string[] = [
-      upper[getCryptoRandomInt(upper.length)],
-      upper[getCryptoRandomInt(upper.length)],
-      lower[getCryptoRandomInt(lower.length)],
-      lower[getCryptoRandomInt(lower.length)],
-      digits[getCryptoRandomInt(digits.length)],
-      digits[getCryptoRandomInt(digits.length)],
-      symbols[getCryptoRandomInt(symbols.length)],
-      symbols[getCryptoRandomInt(symbols.length)],
-    ];
+/**
+ * Generates a simple, memorable, one-time readable password directly related
+ * to the folder username (e.g. "Shiv@27", "Tech@48", "ShivTech27", "Smart@52")
+ * powered by window.crypto.getRandomValues.
+ */
+export function generateMemorableFolderPassword(
+  folderUsername: string,
+  previousPassword?: string
+): string {
+  const words = folderUsername
+    .replace(/[^a-zA-Z0-9\s]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter((w) => /[a-zA-Z]/.test(w));
 
-    while (chars.length < 16) {
-      chars.push(all[getCryptoRandomInt(all.length)]);
+  let primaryWord = 'Shiv';
+  if (words.length > 0) {
+    const letters = words[0].replace(/[^a-zA-Z]/g, '');
+    if (letters.length >= 2) {
+      primaryWord = letters.charAt(0).toUpperCase() + letters.slice(1, 7).toLowerCase();
+    }
+  }
+
+  const friendlySuffixWords = ['Tech', 'Smart', 'Box', 'Pro', 'Cloud'];
+  const friendlySoloWords = ['Tech', 'Smart', 'Drive', 'Vault'];
+
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const digits = getRandomMemorableDigits();
+    const pattern = getCryptoRandomInt(4);
+    let candidate = '';
+
+    if (pattern === 0) {
+      candidate = `${primaryWord}@${digits}`;
+    } else if (pattern === 1) {
+      const tag = friendlySuffixWords[getCryptoRandomInt(friendlySuffixWords.length)];
+      candidate = `${primaryWord}${tag}${digits}`;
+    } else if (pattern === 2) {
+      const solo = friendlySoloWords[getCryptoRandomInt(friendlySoloWords.length)];
+      candidate = `${solo}@${digits}`;
+    } else {
+      candidate = `${primaryWord}#${digits}`;
     }
 
-    // CSPRNG Fisher-Yates shuffle
-    for (let i = chars.length - 1; i > 0; i--) {
-      const j = getCryptoRandomInt(i + 1);
-      const tmp = chars[i];
-      chars[i] = chars[j];
-      chars[j] = tmp;
-    }
-
-    const candidate = chars.join('');
-    if (!previousPassword || candidate !== previousPassword) {
+    if (checkPasswordStrength(candidate).valid && (!previousPassword || candidate !== previousPassword)) {
       return candidate;
     }
   }
 
-  return `${upper[getCryptoRandomInt(upper.length)]}${lower[getCryptoRandomInt(lower.length)]}${Date.now().toString(36)}!9K`;
+  return `${primaryWord}@${getRandomMemorableDigits()}`;
+}
+
+export function generateStyledFolderPassword(
+  folderUsername: string,
+  _styleIndex = 0,
+  previousPassword?: string
+): string {
+  return generateMemorableFolderPassword(folderUsername, previousPassword);
 }
 
 function damerauLevenshteinClient(a: string, b: string): number {
@@ -389,82 +427,173 @@ export async function listPublicFolders(params: {
 }
 
 export async function searchSimilarFolders(query: string): Promise<{ folders: PublicFolderItem[] }> {
-  const trimmed = query.trim();
-  if (!trimmed) return { folders: [] };
+  return withGlobalLoad(async () => {
+    const trimmed = query.trim();
+    if (!trimmed) return { folders: [] };
 
-  try {
-    const qs = new URLSearchParams();
-    qs.set('q', trimmed);
-    const res = await fetch(apiUrl(`/api/folders/search?${qs.toString()}`));
-    const data = await parseJsonSafe(res);
-    if (Array.isArray(data?.folders)) {
-      return { folders: data.folders };
+    try {
+      const qs = new URLSearchParams();
+      qs.set('q', trimmed);
+      const res = await fetch(apiUrl(`/api/folders/search?${qs.toString()}`));
+      const data = await parseJsonSafe(res);
+      if (Array.isArray(data?.folders)) {
+        return { folders: data.folders };
+      }
+    } catch {
+      // Fallback to Firestore public folder index when static host has no live backend
     }
-  } catch {
-    // Fallback to Firestore public folder index when static host has no live backend
-  }
 
-  const indexed = await fetchPublicFoldersFromFirestore();
-  const scored: PublicFolderItem[] = indexed
-    .map((row) => ({
-      id: row.id,
-      slug: row.slug,
-      name: row.name,
-      createdAt: row.createdAt,
-      quotaBytes: 2 * 1024 * 1024 * 1024,
-      fileCount: row.fileCount,
-      usedBytes: row.usedBytes,
-      passwordProtected: true,
-      matchScore: scoreFolderSimilarityClient(trimmed, row.name, row.slug),
-    }))
-    .filter((row) => (row.matchScore || 0) >= 40)
-    .sort((a, b) => (b.matchScore || 0) - (a.matchScore || 0) || b.createdAt.localeCompare(a.createdAt))
-    .slice(0, 12);
-  return { folders: scored };
+    const indexed = await fetchPublicFoldersFromFirestore();
+    const scored: PublicFolderItem[] = indexed
+      .map((row) => ({
+        id: row.id,
+        slug: row.slug,
+        name: row.name,
+        createdAt: row.createdAt,
+        quotaBytes: 100 * 1024 * 1024 * 1024,
+        fileCount: row.fileCount,
+        usedBytes: row.usedBytes,
+        passwordProtected: true,
+        matchScore: scoreFolderSimilarityClient(trimmed, row.name, row.slug),
+      }))
+      .filter((row) => (row.matchScore || 0) >= 40)
+      .sort((a, b) => (b.matchScore || 0) - (a.matchScore || 0) || b.createdAt.localeCompare(a.createdAt))
+      .slice(0, 12);
+    return { folders: scored };
+  });
+}
+
+export async function checkFolderUsername(name: string): Promise<{
+  available: boolean;
+  slug: string;
+  suggestedName: string;
+  suggestedSlug: string;
+}> {
+  return withGlobalLoad(async () => {
+    const trimmed = name.trim();
+    try {
+      const qs = new URLSearchParams();
+      qs.set('name', trimmed);
+      const res = await fetch(apiUrl(`/api/folders/check-username?${qs.toString()}`));
+      return await parseJsonSafe(res);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('2 to 80')) throw err;
+      const indexed = await fetchPublicFoldersFromFirestore().catch(() => []);
+      const cleanSlug = trimmed
+        .replace(/[^a-zA-Z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 60) || 'Folder';
+      const isTaken = indexed.some(
+        (f) => f.slug.toLowerCase() === cleanSlug.toLowerCase() || f.name.toLowerCase() === trimmed.toLowerCase()
+      );
+      if (!isTaken) {
+        return { available: true, slug: cleanSlug, suggestedName: trimmed, suggestedSlug: cleanSlug };
+      }
+      const lastChar = trimmed.slice(-1);
+      const repeatChar = /[a-zA-Z0-9]/.test(lastChar) ? lastChar : 'a';
+      let candidate = trimmed;
+      for (let i = 0; i < 15; i++) {
+        candidate = `${candidate}${repeatChar}`;
+        const candSlug =
+          candidate
+            .replace(/[^a-zA-Z0-9]+/g, '-')
+            .replace(/^-+|-+$/g, '')
+            .slice(0, 60) || 'Folder';
+        if (!indexed.some((f) => f.slug.toLowerCase() === candSlug.toLowerCase())) {
+          return {
+            available: false,
+            slug: cleanSlug,
+            suggestedName: candidate,
+            suggestedSlug: candSlug,
+          };
+        }
+      }
+      return {
+        available: false,
+        slug: cleanSlug,
+        suggestedName: `${trimmed}${repeatChar}`,
+        suggestedSlug: `${cleanSlug}${repeatChar}`,
+      };
+    }
+  });
 }
 
 export async function createCloudFolder(input: {
   name: string;
   creatorName?: string;
   password: string;
+  allowDuplicateSuffix?: boolean;
+  idempotencyKey?: string;
 }): Promise<{
   folder: PublicFolderItem;
-  creatorKey: string;
-  recoveryKey: string;
-  sessionToken: string;
+  sessionToken: null;
 }> {
-  const res = await fetch(apiUrl('/api/folders'), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(input),
+  return withGlobalLoad(async () => {
+    const res = await fetch(apiUrl('/api/folders'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    const data = await parseJsonSafe(res);
+    clearFolderSession(data.folder.id);
+    void syncPublicFolderToFirestore({
+      id: data.folder.id,
+      slug: data.folder.slug || data.folder.id,
+      name: data.folder.name,
+    });
+    return data;
   });
-  const data = await parseJsonSafe(res);
-  setFolderSession(data.folder.id, data.sessionToken, 'creator');
-  void syncPublicFolderToFirestore({
-    id: data.folder.id,
-    slug: data.folder.slug || data.folder.id,
-    name: data.folder.name,
-  });
-  return data;
 }
 
 export async function getFolderMeta(folderIdOrSlug: string): Promise<{ folder: PublicFolderItem }> {
-  const res = await fetch(apiUrl(`/api/folders/${encodeURIComponent(folderIdOrSlug)}/meta`));
-  return parseJsonSafe(res);
+  return withGlobalLoad(async () => {
+    try {
+      const res = await fetch(apiUrl(`/api/folders/${encodeURIComponent(folderIdOrSlug)}/meta`));
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (ct.includes('application/json')) {
+        return await parseJsonSafe(res);
+      }
+      // Static host (e.g. GitHub Pages without Express API attached) returned HTML
+    } catch {
+      // Network/unreachable backend: fall back to Firestore public folder index
+    }
+
+    const fbFolder = await fetchPublicFolderBySlugOrIdFromFirestore(folderIdOrSlug);
+    if (fbFolder) {
+      return {
+        folder: {
+          id: fbFolder.id,
+          slug: fbFolder.slug,
+          name: fbFolder.name,
+          createdAt: fbFolder.createdAt,
+          quotaBytes: 100 * 1024 * 1024 * 1024,
+          fileCount: fbFolder.fileCount,
+          usedBytes: fbFolder.usedBytes,
+          passwordProtected: true,
+          staticFallback: true,
+        },
+      };
+    }
+
+    throw new Error('Folder not found.');
+  });
 }
 
 export async function renameCloudFolder(folderId: string, name: string): Promise<{ folder: PublicFolderItem }> {
   const sess = getFolderSession(folderId);
   if (!sess) throw new Error('Unauthorized');
-  const res = await fetch(apiUrl(`/api/folders/${encodeURIComponent(folderId)}`), {
-    method: 'PATCH',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${sess.token}`,
-    },
-    body: JSON.stringify({ name }),
+  return withGlobalLoad(async () => {
+    const res = await fetch(apiUrl(`/api/folders/${encodeURIComponent(folderId)}`), {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${sess.token}`,
+      },
+      body: JSON.stringify({ name }),
+    });
+    return parseJsonSafe(res);
   });
-  return parseJsonSafe(res);
 }
 
 export async function unlockFolder(
@@ -472,14 +601,16 @@ export async function unlockFolder(
   secret: string,
   mode: 'visitor' | 'creator' = 'visitor'
 ): Promise<{ role: 'visitor' | 'creator'; sessionToken: string; folder: PublicFolderItem }> {
-  const res = await fetch(apiUrl(`/api/folders/${encodeURIComponent(folderIdOrSlug)}/unlock`), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ secret, mode }),
+  return withGlobalLoad(async () => {
+    const res = await fetch(apiUrl(`/api/folders/${encodeURIComponent(folderIdOrSlug)}/unlock`), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ secret, mode }),
+    });
+    const data = await parseJsonSafe(res);
+    setFolderSession(data.folder.id, data.sessionToken, data.role);
+    return data;
   });
-  const data = await parseJsonSafe(res);
-  setFolderSession(data.folder.id, data.sessionToken, data.role);
-  return data;
 }
 
 export async function recoverFolderPassword(
@@ -722,56 +853,204 @@ export async function reportFolderAbuse(folderId: string, reason: string): Promi
   await parseJsonSafe(res);
 }
 
-// Admin API Helpers
+// Admin API Helpers (Persistent HttpOnly Cookie + In-Memory Short-Lived Bearer Token)
 export async function fetchAdminStatus(): Promise<{ mode: 'env' | 'claimed' | 'unclaimed' }> {
-  const res = await fetch(apiUrl('/api/admin/status'));
+  const res = await fetch(apiUrl('/api/admin/status'), { credentials: 'include' });
   return parseJsonSafe(res);
 }
 
-export async function claimAdminPasscode(passcode: string): Promise<string> {
-  const res = await fetch(apiUrl('/api/admin/claim'), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ passcode }),
+export async function restoreAdminSession(): Promise<{
+  authenticated: boolean;
+  token: string | null;
+  method: 'passcode' | 'google' | null;
+}> {
+  return withGlobalLoad(async () => {
+    try {
+      const res = await fetch(apiUrl('/api/admin/session'), { credentials: 'include' });
+      const data = await parseJsonSafe(res);
+      if (data?.authenticated && data?.token) {
+        setAdminSession(data.token);
+        return { authenticated: true, token: data.token, method: data.method || null };
+      }
+    } catch {
+      // Static host or expired cookie
+    }
+    return { authenticated: false, token: null, method: null };
   });
-  const data = await parseJsonSafe(res);
-  setAdminSession(data.token);
-  return data.token;
+}
+
+export async function claimAdminPasscode(passcode: string): Promise<string> {
+  return withGlobalLoad(async () => {
+    const res = await fetch(apiUrl('/api/admin/claim'), {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ passcode }),
+    });
+    const data = await parseJsonSafe(res);
+    setAdminSession(data.token);
+    return data.token;
+  });
 }
 
 export async function loginAdminPasscode(passcode: string): Promise<string> {
-  const res = await fetch(apiUrl('/api/admin/login'), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ passcode }),
+  return withGlobalLoad(async () => {
+    const res = await fetch(apiUrl('/api/admin/login'), {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ passcode }),
+    });
+    const data = await parseJsonSafe(res);
+    setAdminSession(data.token);
+    return data.token;
   });
-  const data = await parseJsonSafe(res);
-  setAdminSession(data.token);
-  return data.token;
+}
+
+export async function loginAdminWithGoogle(idToken: string): Promise<{ token: string; email: string }> {
+  return withGlobalLoad(async () => {
+    const res = await fetch(apiUrl('/api/admin/google-login'), {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'FT3-Admin',
+      },
+      body: JSON.stringify({ idToken }),
+    });
+    const data = await parseJsonSafe(res);
+    setAdminSession(data.token);
+    return { token: data.token, email: data.email };
+  });
+}
+
+export async function logoutAdminSession(): Promise<void> {
+  setAdminSession(null);
+  try {
+    await fetch(apiUrl('/api/admin/logout'), {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'X-Requested-With': 'FT3-Admin' },
+    });
+  } catch {}
 }
 
 export async function fetchAdminOverview(): Promise<AdminOverviewData> {
   const token = getAdminSession();
   if (!token) throw new Error('Admin login required.');
-  const res = await fetch(apiUrl('/api/admin/overview'), {
-    headers: { Authorization: `Bearer ${token}` },
+  return withGlobalLoad(async () => {
+    const res = await fetch(apiUrl('/api/admin/overview'), {
+      credentials: 'include',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (res.status === 401) setAdminSession(null);
+    return parseJsonSafe(res);
   });
-  if (res.status === 401) setAdminSession(null);
-  return parseJsonSafe(res);
 }
 
 export async function adminToggleFolderSuspend(folderId: string, suspend: boolean, reason?: string): Promise<void> {
   const token = getAdminSession();
   if (!token) throw new Error('Admin login required.');
-  const res = await fetch(apiUrl(`/api/admin/folders/${encodeURIComponent(folderId)}/suspend`), {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({ suspend, reason }),
+  return withGlobalLoad(async () => {
+    const res = await fetch(apiUrl(`/api/admin/folders/${encodeURIComponent(folderId)}/suspend`), {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ suspend, reason }),
+    });
+    await parseJsonSafe(res);
   });
+}
+
+export async function adminListFolderFiles(folderId: string): Promise<{
+  folder: { id: string; slug: string; name: string; deletedAt: string | null; isSuspended: boolean };
+  files: VaultFileItem[];
+}> {
+  const token = getAdminSession();
+  if (!token) throw new Error('Admin login required.');
+  return withGlobalLoad(async () => {
+    const res = await fetch(apiUrl(`/api/admin/folders/${encodeURIComponent(folderId)}/files`), {
+      credentials: 'include',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return parseJsonSafe(res);
+  });
+}
+
+export async function adminSignFileAccessUrl(
+  folderId: string,
+  fileId: string,
+  mode: 'download' | 'preview'
+): Promise<{ url: string; mimeType: string; name: string; sizeBytes: number }> {
+  const token = getAdminSession();
+  if (!token) throw new Error('Admin login required.');
+  const res = await fetch(
+    apiUrl(`/api/admin/folders/${encodeURIComponent(folderId)}/files/${encodeURIComponent(fileId)}/sign?mode=${mode}`),
+    {
+      credentials: 'include',
+      headers: { Authorization: `Bearer ${token}` },
+    }
+  );
+  const data = await parseJsonSafe(res);
+  return {
+    ...data,
+    url: apiUrl(data.url),
+  };
+}
+
+export async function adminDeleteVaultFile(folderId: string, fileId: string): Promise<void> {
+  const token = getAdminSession();
+  if (!token) throw new Error('Admin login required.');
+  const res = await fetch(
+    apiUrl(`/api/admin/folders/${encodeURIComponent(folderId)}/files/${encodeURIComponent(fileId)}`),
+    {
+      method: 'DELETE',
+      credentials: 'include',
+      headers: { Authorization: `Bearer ${token}` },
+    }
+  );
   await parseJsonSafe(res);
+}
+
+export async function adminUpdateFolder(
+  folderId: string,
+  input: { name?: string; slug?: string; newPassword?: string; resetPasswordAuthorized?: boolean }
+): Promise<{ folder: { id: string; name: string; slug: string } }> {
+  const token = getAdminSession();
+  if (!token) throw new Error('Admin login required.');
+  return withGlobalLoad(async () => {
+    const res = await fetch(apiUrl(`/api/admin/folders/${encodeURIComponent(folderId)}`), {
+      method: 'PATCH',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(input),
+    });
+    const data = await parseJsonSafe(res);
+    if (data?.folder) {
+      void adminSyncPublicFolderUpdateToFirestore(data.folder);
+    }
+    return data;
+  });
+}
+
+export async function adminDeleteFolder(folderId: string): Promise<void> {
+  const token = getAdminSession();
+  if (!token) throw new Error('Admin login required.');
+  return withGlobalLoad(async () => {
+    const res = await fetch(apiUrl(`/api/admin/folders/${encodeURIComponent(folderId)}`), {
+      method: 'DELETE',
+      credentials: 'include',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    await parseJsonSafe(res);
+    void adminDeletePublicFolderFromFirestore(folderId);
+  });
 }
 
 export async function adminResolveReport(reportId: number): Promise<void> {
@@ -779,6 +1058,7 @@ export async function adminResolveReport(reportId: number): Promise<void> {
   if (!token) throw new Error('Admin login required.');
   const res = await fetch(apiUrl(`/api/admin/reports/${reportId}/resolve`), {
     method: 'POST',
+    credentials: 'include',
     headers: { Authorization: `Bearer ${token}` },
   });
   await parseJsonSafe(res);
@@ -787,9 +1067,12 @@ export async function adminResolveReport(reportId: number): Promise<void> {
 export async function adminTriggerBackup(): Promise<{ backupFile: string; timestamp: string }> {
   const token = getAdminSession();
   if (!token) throw new Error('Admin login required.');
-  const res = await fetch(apiUrl('/api/admin/backup'), {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}` },
+  return withGlobalLoad(async () => {
+    const res = await fetch(apiUrl('/api/admin/backup'), {
+      method: 'POST',
+      credentials: 'include',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return parseJsonSafe(res);
   });
-  return parseJsonSafe(res);
 }

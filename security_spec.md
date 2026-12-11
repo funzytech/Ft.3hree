@@ -3,10 +3,10 @@
 ## 1. Data Invariants
 1. **Default-Deny Safety Net**: Any unmatched document path is denied for both read and write.
 2. **Supporter Entry Schema Integrity (`/donation_supporters/{supporterId}`)**:
-   - Only documents with `publicConsent == true` may be read or listed.
+   - Only documents with `publicConsent == true && verificationStatus == 'verified'` may be read or listed by non-admins; verified admins can read/list all entries (`pending_verification`, `verified`, `rejected`, `suspended`, and archived).
    - Public `create` strictly requires exact allowed keys (`donorName`, `donorAvatar`, `amount`, `upiId`, `verificationStatus`, `publicConsent`, `createdAt`), bounded string/number sizes (`donorName` 1..60 chars, `donorAvatar` 20..60000 chars matching `^data:image/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$`, `amount` 0..10000000, `upiId` 3..64 chars), `verificationStatus == 'pending_verification'`, `publicConsent == true`, and server timestamp `createdAt == request.time`.
    - Public clients CANNOT forge `verificationStatus: 'verified'`, inject shadow fields, overwrite existing supporter entries, or delete entries.
-   - Only a verified admin (`funzytechx@gmail.com` with `email_verified == true` or `/admins/{uid}`) may update (`verificationStatus` transition only) or delete supporter entries.
+   - Only a verified admin (`funzytechx@gmail.com` with `email_verified == true` or `/admins/{uid}`) may update (`donorName`, `donorAvatar`, `amount`, `verificationStatus` among `pending_verification|verified|rejected|suspended`, `publicConsent`, preserving immutable `upiId` and `createdAt`) or delete supporter entries.
 3. **Public Folder Directory Index (`/public_folders/{folderId}`) & Private Storage (`storage.rules`)**:
    - `/public_folders/{folderId}` ONLY stores `id`, `slug`, `name`, `fileCount`, `usedBytes`, `createdAt`, `updatedAt`. It NEVER stores `passwordHash`, `creatorName`, private file metadata, or download URLs.
    - Public `create` enforces exact schema keys, `fileCount == 0`, `usedBytes == 0`, server timestamps `createdAt == request.time && updatedAt == request.time`, and valid slug pattern `^[a-zA-Z0-9-]+$`.

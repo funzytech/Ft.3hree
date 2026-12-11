@@ -7,7 +7,8 @@ const __dirname = path.dirname(__filename);
 const rootDir = path.resolve(__dirname, '..');
 const distDir = path.resolve(rootDir, 'dist');
 
-const STATIC_SPA_ROUTES = ['new-folder', 'view-folder', 'pay', 'pay/thanks', 'donate'];
+const DEFAULT_PUBLIC_URL = 'https://funzytech.github.io/1-1/';
+const STATIC_SPA_ROUTES = ['new-folder', 'view-folder', 'pay', 'pay/thanks', 'donate', 'admin'];
 
 function normalizeBasePath(rawBase) {
   const trimmed = String(rawBase || '').trim();
@@ -23,8 +24,20 @@ function normalizePublicUrl(rawUrl) {
   return trimmed.endsWith('/') ? trimmed : `${trimmed}/`;
 }
 
+function applyRouteCanonicalTags(html, routeUrl) {
+  return html
+    .replace(
+      /<meta\s+property="og:url"\s+content="[^"]*"\s*\/?>/i,
+      `<meta property="og:url" content="${routeUrl}" />`
+    )
+    .replace(
+      /<link\s+rel="canonical"\s+href="[^"]*"\s*\/?>/i,
+      `<link rel="canonical" href="${routeUrl}" />`
+    );
+}
+
 async function runPostBuild() {
-  console.log('Running GitHub Pages routing & static asset preparation...');
+  console.log('Running GitHub Pages routing & SEO static asset preparation...');
 
   if (!fs.existsSync(distDir)) {
     console.error('dist directory does not exist! Run vite build first.');
@@ -47,32 +60,37 @@ async function runPostBuild() {
     );
   }
 
-  const sitePublicUrl = normalizePublicUrl(process.env.SITE_PUBLIC_URL || '');
-  if (sitePublicUrl) {
-    indexHtmlContent = indexHtmlContent.replaceAll('https://funzytech.github.io/1-1/', sitePublicUrl);
-  }
+  const sitePublicUrl = normalizePublicUrl(process.env.SITE_PUBLIC_URL || '') || DEFAULT_PUBLIC_URL;
+  indexHtmlContent = indexHtmlContent.replaceAll(DEFAULT_PUBLIC_URL, sitePublicUrl);
+  indexHtmlContent = indexHtmlContent.replace(
+    /<meta\s+name="app-public-url"\s+content="[^"]*"\s*\/?>/i,
+    `<meta name="app-public-url" content="${sitePublicUrl}" />`
+  );
 
   fs.writeFileSync(indexHtmlPath, indexHtmlContent);
 
   // 1. Ensure .nojekyll in dist so GitHub Pages serves all assets cleanly
   fs.writeFileSync(path.join(distDir, '.nojekyll'), '');
 
-  // 2. Write dist/404.html as a direct SPA copy of dist/index.html (no redirects or extra path segments)
+  // 2. Write dist/404.html as a direct SPA copy of dist/index.html so dynamic /<username> routes work without white screens
   fs.writeFileSync(path.join(distDir, '404.html'), indexHtmlContent);
 
-  // 3. Generate static route entry points inside dist/ only (keeps repository root clean)
+  // 3. Generate static route entry points inside dist/ with route-specific canonical & og:url SEO tags
   for (const route of STATIC_SPA_ROUTES) {
+    const routeUrl = `${sitePublicUrl}${route}`;
+    const routeHtml = applyRouteCanonicalTags(indexHtmlContent, routeUrl);
     const distRouteDir = path.join(distDir, route);
     fs.mkdirSync(distRouteDir, { recursive: true });
-    fs.writeFileSync(path.join(distRouteDir, 'index.html'), indexHtmlContent);
+    fs.writeFileSync(path.join(distRouteDir, 'index.html'), routeHtml);
 
     if (!route.includes('/')) {
-      fs.writeFileSync(path.join(distDir, `${route}.html`), indexHtmlContent);
+      fs.writeFileSync(path.join(distDir, `${route}.html`), routeHtml);
     }
   }
 
   console.log('GitHub Pages post-build preparation completed successfully:');
-  console.log(`- Base path meta: ${siteBasePath || 'auto-detect at runtime'}`);
+  console.log(`- Base path meta: ${siteBasePath || 'root / auto-detect'}`);
+  console.log(`- Canonical public URL: ${sitePublicUrl}`);
   console.log(`- Generated SPA 404.html and ${STATIC_SPA_ROUTES.length} static route entry points in dist/`);
 }
 

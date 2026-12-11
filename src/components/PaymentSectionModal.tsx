@@ -8,9 +8,11 @@ import {
   DONATION_SUPPORTERS_COLLECTION,
   handleFirestoreError,
   OperationType,
+  SupporterVerificationStatus,
 } from '../firebase';
 import { SupporterFeedItem } from './DonationActivityCarousel';
 import { AnimatedBrokenHeart } from './AnimatedBrokenHeart';
+import { TopProgressBar } from './TopProgressBar';
 
 const UPI_ID = 'FT.3hree@okaxis';
 const PAYEE_NAME = 'Shiv%20Kumar';
@@ -117,6 +119,7 @@ export const PaymentSectionModal: React.FC<PaymentSectionModalProps> = ({
   useEffect(() => {
     const q = query(
       collection(db, DONATION_SUPPORTERS_COLLECTION),
+      where('verificationStatus', '==', 'verified'),
       where('publicConsent', '==', true),
       limit(30)
     );
@@ -127,11 +130,13 @@ export const PaymentSectionModal: React.FC<PaymentSectionModalProps> = ({
         const liveItems: SupporterFeedItem[] = [];
         snapshot.forEach((docSnap) => {
           const data = docSnap.data();
+          if (data?.verificationStatus !== 'verified' || data?.publicConsent !== true) {
+            return;
+          }
           const donorName = typeof data?.donorName === 'string' ? data.donorName.trim() : '';
           const donorAvatar = typeof data?.donorAvatar === 'string' ? data.donorAvatar.trim() : '';
           const amount = typeof data?.amount === 'number' && Number.isFinite(data.amount) ? data.amount : 0;
-          const verificationStatus =
-            data?.verificationStatus === 'verified' ? 'verified' : 'pending_verification';
+          const verificationStatus: SupporterVerificationStatus = 'verified';
 
           let createdAtMs = Date.now();
           if (data?.createdAt instanceof Timestamp) {
@@ -258,10 +263,11 @@ export const PaymentSectionModal: React.FC<PaymentSectionModalProps> = ({
             : { opacity: 1, scale: 1, y: 0 }
         }
         transition={{ type: 'spring', stiffness: 380, damping: 28 }}
-        className={`liquid-glass-menu donate-protected-content relative w-full max-w-[400px] max-h-[92vh] overflow-y-auto rounded-[24px] p-4 shadow-[0_24px_50px_-12px_rgba(95,70,40,0.38)] flex flex-col gap-2.5 ${
+        className={`liquid-glass-menu donate-protected-content relative w-full max-w-[400px] max-h-[92vh] overflow-y-auto overflow-x-hidden rounded-[24px] p-4 shadow-[0_24px_50px_-12px_rgba(95,70,40,0.38)] flex flex-col gap-2.5 ${
           isClosing ? 'animate-about-modal-close' : 'animate-contact-modal'
         }`}
       >
+        <TopProgressBar active={loadingSupporters || (activeFeature === 'donate' && !donationQrDataUrl)} />
         <div className="glass-glow-rim" aria-hidden="true" />
 
         {/* Header */}
@@ -430,8 +436,11 @@ export const PaymentSectionModal: React.FC<PaymentSectionModalProps> = ({
                   className="relative z-10 w-full h-full object-contain rounded-lg select-none block"
                 />
               ) : (
-                <div className="w-full h-full flex items-center justify-center">
-                  <div className="h-6 w-6 border-2 border-amber-600 border-t-transparent rounded-full animate-spin" />
+                <div className="w-full h-full flex flex-col items-center justify-center gap-2 px-4">
+                  <div className="w-full max-w-[140px] h-[3px] rounded-full overflow-hidden bg-[#a68d6a]/25">
+                    <div className="yt-top-loader-bar h-full w-full" />
+                  </div>
+                  <span className="text-[11px] font-semibold text-[#6d5138]">Preparing QR code...</span>
                 </div>
               )}
             </div>
@@ -487,22 +496,25 @@ export const PaymentSectionModal: React.FC<PaymentSectionModalProps> = ({
 
         {/* FEATURE 2: SUPPORTER FEED (Real-Time Firestore Live Activity) */}
         {activeFeature === 'supporters' && (
-          <div className="flex flex-col gap-2.5 py-1 text-left">
-            <div className="flex items-center justify-between">
+          <div className="flex flex-col gap-2.5 py-1 text-left h-[412px]">
+            <div className="flex items-center justify-between shrink-0">
               <span className="text-xs font-extrabold text-[#241407]">Live Supporter Wall</span>
               <span className="text-[10.5px] font-semibold text-[#6d5138]">Real-time sync</span>
             </div>
 
             {loadingSupporters ? (
-              <div className="py-10 text-center text-xs font-semibold text-[#6d5138]">
-                Loading live supporters...
+              <div className="flex-1 flex flex-col items-center justify-center gap-2 text-xs font-semibold text-[#6d5138]">
+                <div className="w-36 h-[3px] rounded-full overflow-hidden bg-[#a68d6a]/25">
+                  <div className="yt-top-loader-bar h-full w-full" />
+                </div>
+                <span>Loading verified supporters...</span>
               </div>
             ) : supporters.length === 0 ? (
-              <div className="rounded-2xl bg-white/65 border border-white/85 p-5 text-center flex flex-col items-center gap-2">
+              <div className="flex-1 rounded-2xl bg-white/65 border border-white/85 p-5 text-center flex flex-col items-center justify-center gap-2">
                 <Users className="h-6 w-6 text-[#6d5138]" />
-                <p className="text-xs font-bold text-[#241407]">No public supporters listed yet</p>
+                <p className="text-xs font-bold text-[#241407]">No verified supporters listed yet</p>
                 <p className="text-[11px] font-medium text-[#6d5138]">
-                  Complete a donation and optionally add your name &amp; photo to appear live across all devices.
+                  Submit a donation application — approved supporters appear live across all devices.
                 </p>
                 <button
                   type="button"
@@ -513,11 +525,15 @@ export const PaymentSectionModal: React.FC<PaymentSectionModalProps> = ({
                 </button>
               </div>
             ) : (
-              <div className="flex flex-col gap-2 max-h-[340px] overflow-y-auto pr-1">
+              <div
+                onWheel={(e) => e.stopPropagation()}
+                onTouchMove={(e) => e.stopPropagation()}
+                className="flex-1 min-h-0 flex flex-col gap-2 overflow-y-auto overscroll-contain pr-1"
+              >
                 {supporters.map((item) => (
                   <div
                     key={item.id}
-                    className="rounded-2xl bg-white/80 border border-white/95 px-3.5 py-2.5 flex items-center gap-3 shadow-2xs"
+                    className="rounded-2xl bg-white/80 border border-white/95 px-3.5 py-2.5 flex items-center gap-3 shadow-2xs shrink-0"
                   >
                     <div className="relative h-10 w-10 shrink-0 rounded-full p-[1.5px] bg-gradient-to-br from-white via-[#f3e5cd] to-[#b8976b]">
                       <img

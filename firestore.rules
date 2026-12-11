@@ -107,9 +107,13 @@ service cloud.firestore {
         && data.upiId.size() >= 3
         && data.upiId.size() <= 64
         && data.verificationStatus is string
-        && (data.verificationStatus == 'pending_verification' || data.verificationStatus == 'verified')
+        && (
+          data.verificationStatus == 'pending_verification' ||
+          data.verificationStatus == 'verified' ||
+          data.verificationStatus == 'rejected' ||
+          data.verificationStatus == 'suspended'
+        )
         && data.publicConsent is bool
-        && data.publicConsent == true
         && data.createdAt is timestamp;
     }
 
@@ -187,20 +191,31 @@ service cloud.firestore {
     }
 
     // Real-Time Homepage Supporter Activity Feed
-    // Public supporters can read consented entries in real-time and submit a voluntary pending entry.
-    // Verification upgrades and moderation are strictly admin-only.
+    // New submissions start as pending_verification and remain hidden until Admin approves (verified).
+    // Verification upgrades, rejections, suspensions, edits, and deletes are strictly admin-only.
     match /donation_supporters/{supporterId} {
-      allow get: if isValidId(supporterId) && (existing().publicConsent == true || isAdmin());
-      allow list: if existing().publicConsent == true || isAdminEmail();
+      allow get: if isValidId(supporterId) && (
+        (existing().publicConsent == true && existing().verificationStatus == 'verified') ||
+        isAdmin()
+      );
+      allow list: if (existing().publicConsent == true && existing().verificationStatus == 'verified') || isAdminEmail();
       allow create: if isValidId(supporterId)
         && isValidDonationSupporter(incoming())
+        && incoming().publicConsent == true
         && incoming().verificationStatus == 'pending_verification'
         && incoming().createdAt == request.time;
       allow update: if isValidId(supporterId)
         && isAdmin()
         && isValidDonationSupporter(incoming())
+        && incoming().upiId == existing().upiId
         && incoming().createdAt == existing().createdAt
-        && incoming().diff(existing()).affectedKeys().hasOnly(['verificationStatus']);
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'donorName',
+          'donorAvatar',
+          'amount',
+          'verificationStatus',
+          'publicConsent'
+        ]);
       allow delete: if isValidId(supporterId) && isAdmin();
     }
 
@@ -218,7 +233,6 @@ service cloud.firestore {
         && isAdmin()
         && isValidPublicFolder(incoming(), folderId)
         && incoming().id == existing().id
-        && incoming().slug == existing().slug
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time;
       allow delete: if isValidId(folderId) && isAdmin();

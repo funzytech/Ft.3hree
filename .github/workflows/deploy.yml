@@ -66,7 +66,7 @@ jobs:
 
       - name: Build app
         env:
-          VITE_BASE_PATH: './'
+          VITE_BASE_PATH: ${{ env.SITE_BASE_PATH }}
         run: npm run build
 
       - name: Ensure 404 fallback and .nojekyll for GitHub Pages SPA

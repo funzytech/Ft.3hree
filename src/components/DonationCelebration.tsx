@@ -11,6 +11,7 @@ import {
   MAX_DONATION_AMOUNT,
   OperationType,
 } from '../firebase';
+import { TopProgressBar } from './TopProgressBar';
 
 interface DonationCelebrationProps {
   amount: number | null;
@@ -346,19 +347,21 @@ export const DonationCelebration: React.FC<DonationCelebrationProps> = ({
         initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: 10 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.42, delay: 0.34, ease: [0.16, 1, 0.3, 1] }}
-        className="w-full rounded-2xl bg-white/55 border border-white/85 px-3.5 py-3 text-left shadow-2xs"
+        className="relative overflow-hidden w-full rounded-2xl bg-white/55 border border-white/85 px-3.5 py-3 text-left shadow-2xs"
       >
+        <TopProgressBar active={isSubmitting} />
         {submitState === 'saved' ? (
           <div className="flex items-center gap-2.5 py-1">
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-emerald-600/15 text-emerald-700">
-              <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.8">
-                <polyline points="20 6 9 17 4 12" />
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-amber-500/15 text-amber-800">
+              <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="12" cy="12" r="10" />
+                <polyline points="12 6 12 12 16 14" />
               </svg>
             </div>
             <div className="min-w-0">
-              <p className="text-xs font-extrabold text-[#261508]">Live on homepage!</p>
+              <p className="text-xs font-extrabold text-[#261508]">Application Submitted!</p>
               <p className="text-[11px] font-medium text-[#6d5138] leading-snug">
-                Your name &amp; photo are now visible in real-time.
+                Pending admin review — your profile will appear on the homepage once approved.
               </p>
             </div>
           </div>
@@ -436,7 +439,7 @@ export const DonationCelebration: React.FC<DonationCelebrationProps> = ({
                 className="mt-0.5 h-3.5 w-3.5 rounded accent-[#2c1708] cursor-pointer shrink-0"
               />
               <span className="text-[10.5px] font-medium text-[#5e442c] leading-snug">
-                Show my name &amp; photo on the homepage in real-time.
+                Submit my name &amp; photo for admin review (shown once approved).
               </span>
             </label>
 
@@ -453,7 +456,7 @@ export const DonationCelebration: React.FC<DonationCelebrationProps> = ({
                   : 'bg-[#e9decb]/80 text-[#8a7057] border-[#a68d6a]/25 cursor-not-allowed'
               }`}
             >
-              {isSubmitting ? 'Saving...' : 'Submit for Homepage'}
+              {isSubmitting ? 'Submitting Application...' : 'Submit Application'}
             </button>
           </form>
         )}
