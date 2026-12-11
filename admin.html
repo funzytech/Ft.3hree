@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Shiv Kumar | Tech &amp; Beyond</title>
+    <meta name="description" content="A Little Space, A Bigger Vision. Created with Purpose, Built for the Future." />
+
+    <!-- Open Graph / WhatsApp / Facebook / Telegram Link Preview Metadata -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Shiv Kumar | Tech &amp; Beyond" />
+    <meta property="og:title" content="Shiv Kumar | Tech &amp; Beyond" />
+    <meta property="og:description" content="A Little Space, A Bigger Vision. Created with Purpose, Built for the Future." />
+    <meta name="app-base-path" content="/Ft.3hree/" />
+    <meta name="app-public-url" content="https://funzytech.github.io/Ft.3hree/" />
+    <meta property="og:url" content="https://funzytech.github.io/Ft.3hree/admin" />
+    <link rel="canonical" href="https://funzytech.github.io/Ft.3hree/admin" />
+
+    <!-- Existing Profile Image (unmodified, public HTTPS URL) -->
+    <meta property="og:image" content="https://funzytech.github.io/Ft.3hree/assets/aistudio/IMG_20261210_192106_618f9b27.jpg" />
+    <meta property="og:image:secure_url" content="https://funzytech.github.io/Ft.3hree/assets/aistudio/IMG_20261210_192106_618f9b27.jpg" />
+    <meta property="og:image:type" content="image/jpeg" />
+    <meta property="og:image:alt" content="Shiv Kumar | Tech &amp; Beyond" />
+
+    <!-- Twitter / X Card Metadata -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Shiv Kumar | Tech &amp; Beyond" />
+    <meta name="twitter:description" content="A Little Space, A Bigger Vision. Created with Purpose, Built for the Future." />
+    <meta name="twitter:image" content="https://funzytech.github.io/Ft.3hree/assets/aistudio/IMG_20261210_192106_618f9b27.jpg" />
+    <meta name="twitter:image:alt" content="Shiv Kumar | Tech &amp; Beyond" />
+
+    <!-- Structured Data (JSON-LD) -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebSite",
+        "name": "Shiv Kumar | Tech & Beyond",
+        "url": "https://funzytech.github.io/Ft.3hree/",
+        "description": "A Little Space, A Bigger Vision. Created with Purpose, Built for the Future.",
+        "author": {
+          "@type": "Person",
+          "name": "Shiv Kumar",
+          "image": "https://funzytech.github.io/Ft.3hree/assets/aistudio/IMG_20261210_192106_618f9b27.jpg"
+        }
+      }
+    </script>
+
+    <script>
+      // Universal GitHub Pages & Base Path Resolver (without document.write, safe on every nested route)
+      (function() {
+        var pathname = window.location.pathname || '/';
+        var hostname = window.location.hostname || '';
+        var knownRoutes = { 'new-folder': 1, 'view-folder': 1, pay: 1, donate: 1, admin: 1, 'ft-3': 1, vault: 1, folder: 1, thanks: 1 };
+
+        var metaEl = document.querySelector('meta[name="app-base-path"]');
+        var configuredBase = metaEl ? (metaEl.getAttribute('content') || '').replace(/^\s+|\s+$/g, '') : '';
+
+        var baseHref = '/';
+        if (configuredBase && configuredBase.charAt(0) === '/') {
+          baseHref = configuredBase.charAt(configuredBase.length - 1) === '/' ? configuredBase : (configuredBase + '/');
+        } else if (hostname.indexOf('github.io') !== -1) {
+          var segs = pathname.split('/').filter(Boolean);
+          if (segs.length > 0 && !knownRoutes[segs[0].toLowerCase()]) {
+            baseHref = '/' + segs[0] + '/';
+          }
+        }
+
+        window.__APP_BASE_PATH__ = baseHref;
+      })();
+
+      // Global early error catcher to prevent silent white screen if an asset path mismatches
+      window.addEventListener('error', function(event) {
+        var target = event.target;
+        if (!target) return;
+        if ((target.tagName === 'SCRIPT' || target.tagName === 'LINK') && !target.hasAttribute('data-retried')) {
+          target.setAttribute('data-retried', 'true');
+          var src = target.src || target.href;
+          if (src) {
+            var fileName = src.split('/').pop().split('?')[0];
+            var base = window.__APP_BASE_PATH__ || '/';
+            if (base.charAt(base.length - 1) !== '/') base += '/';
+            var retryUrl = base + 'assets/' + fileName;
+            if (src.indexOf(retryUrl) !== -1) return;
+
+            if (target.tagName === 'SCRIPT') {
+              var s = document.createElement('script');
+              s.type = 'module';
+              s.crossOrigin = 'anonymous';
+              s.setAttribute('data-retried', 'true');
+              s.src = retryUrl;
+              document.head.appendChild(s);
+            } else if (target.tagName === 'LINK' && target.rel === 'stylesheet') {
+              var l = document.createElement('link');
+              l.rel = 'stylesheet';
+              l.crossOrigin = 'anonymous';
+              l.setAttribute('data-retried', 'true');
+              l.href = retryUrl;
+              document.head.appendChild(l);
+            }
+          }
+        }
+      }, true);
+    </script>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Alex+Brush&family=Bebas+Neue&family=Cinzel:wght@700;800;900&family=Dancing+Script:wght@600;700&family=Great+Vibes&family=Noto+Sans+Devanagari:wght@400;500;600;700;800&family=Oswald:wght@600;700&family=Outfit:wght@400;500;600;700;800&family=Pinyon+Script&family=Playfair+Display:ital,wght@0,700;0,800;0,900;1,700;1,800;1,900&family=Poppins:wght@600;700&family=Sacramento&family=Satisfy&family=Space+Grotesk:wght@700&family=Syne:wght@700;800&display=swap" rel="stylesheet" crossorigin="anonymous" />
+    <script type="module" crossorigin src="/Ft.3hree/assets/index.js"></script>
+    <link rel="stylesheet" crossorigin href="/Ft.3hree/assets/index.css">
+  </head>
+  <body style="background-color: #d9c4a2; margin: 0; padding: 0;">
+    <div id="root"></div>
+  </body>
+</html>
+
