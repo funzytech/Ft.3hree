@@ -289,7 +289,7 @@ async function startServer() {
       const likeTerm = `%${searchRaw.replace(/[%_]/g, '')}%`;
 
       const whereClause = searchRaw
-        ? 'WHERE f.deleted_at IS NULL AND f.is_suspended = 0 AND (f.name LIKE ? OR f.creator_name LIKE ? OR f.id LIKE ?)'
+        ? 'WHERE f.deleted_at IS NULL AND f.is_suspended = 0 AND (f.name LIKE ? OR f.slug LIKE ? OR f.id LIKE ?)'
         : 'WHERE f.deleted_at IS NULL AND f.is_suspended = 0';
 
       const countRow = (
@@ -305,7 +305,6 @@ async function startServer() {
           f.id,
           COALESCE(f.slug, f.id) AS slug,
           f.name,
-          f.creator_name AS creatorName,
           f.created_at AS createdAt,
           f.quota_bytes AS quotaBytes,
           (SELECT COUNT(*) FROM files fl WHERE fl.folder_id = f.id AND fl.deleted_at IS NULL) AS fileCount,
@@ -324,7 +323,6 @@ async function startServer() {
         id: string;
         slug: string;
         name: string;
-        creatorName: string;
         createdAt: string;
         quotaBytes: number;
         fileCount: number;
@@ -357,7 +355,6 @@ async function startServer() {
              f.id,
              COALESCE(f.slug, f.id) AS slug,
              f.name,
-             f.creator_name AS creatorName,
              f.created_at AS createdAt,
              f.quota_bytes AS quotaBytes,
              (SELECT COUNT(*) FROM files fl WHERE fl.folder_id = f.id AND fl.deleted_at IS NULL) AS fileCount,
@@ -371,7 +368,6 @@ async function startServer() {
         id: string;
         slug: string;
         name: string;
-        creatorName: string;
         createdAt: string;
         quotaBytes: number;
         fileCount: number;
@@ -389,7 +385,7 @@ async function startServer() {
           passwordProtected: true,
           matchScore: scoreFolderSimilarity(q, row.name, row.slug),
         }))
-        .filter((row) => row.matchScore >= 32)
+        .filter((row) => row.matchScore >= 40)
         .sort((a, b) => b.matchScore - a.matchScore || b.createdAt.localeCompare(a.createdAt))
         .slice(0, 12);
 
@@ -502,9 +498,45 @@ async function startServer() {
         id: row.id,
         slug: row.slug || row.id,
         name: row.name,
-        creatorName: row.creatorName,
         createdAt: row.createdAt,
         quotaBytes: row.quotaBytes,
+        passwordProtected: true,
+      },
+    });
+  });
+
+  app.patch('/api/folders/:folderId', (req, res) => {
+    const resolved = resolveFolderRowByIdOrSlug(req.params.folderId);
+    if (!resolved || resolved.deletedAt) {
+      res.status(404).json({ error: 'Folder not found.' });
+      return;
+    }
+
+    const session = verifyFolderSession(req.headers.authorization, resolved.id);
+    if (!session) {
+      res.status(403).json({ error: 'Unlock this folder with its password to rename it.' });
+      return;
+    }
+
+    const nextName = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    if (nextName.length < 2 || nextName.length > 80) {
+      res.status(400).json({ error: 'Folder name must be 2 to 80 characters.' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    // Preserve permanent URL slug while updating display name
+    db.prepare('UPDATE folders SET name = ?, updated_at = ? WHERE id = ?').run(nextName, nowIso, resolved.id);
+    logAudit(resolved.id, session.role, 'folder_renamed', `Renamed folder "${resolved.name}" -> "${nextName}" (slug preserved)`, getClientIp(req));
+
+    res.json({
+      folder: {
+        id: resolved.id,
+        slug: resolved.slug || resolved.id,
+        name: nextName,
+        createdAt: resolved.createdAt,
+        quotaBytes: resolved.quotaBytes,
+        usedBytes: getFolderUsageBytes(resolved.id),
         passwordProtected: true,
       },
     });
@@ -848,7 +880,22 @@ async function startServer() {
       return;
     }
 
-    // Never silently overwrite an existing file with the same name: preserve both by uniquifying suffix
+    if (expectedSha256) {
+      const duplicate = db
+        .prepare(
+          'SELECT id, safe_name AS safeName FROM files WHERE folder_id = ? AND deleted_at IS NULL AND sha256 = ? AND size_bytes = ? AND LOWER(safe_name) = LOWER(?)'
+        )
+        .get(folderId, expectedSha256, expectedSize, safeName) as { id: string; safeName: string } | undefined;
+      if (duplicate) {
+        res.status(409).json({
+          error: `"${duplicate.safeName}" already exists in this folder with identical content.`,
+          duplicate: true,
+        });
+        return;
+      }
+    }
+
+    // Never silently overwrite a different file with the same name: preserve both by uniquifying suffix
     const existingFile = db
       .prepare('SELECT id FROM files WHERE folder_id = ? AND safe_name = ? AND deleted_at IS NULL')
       .get(folderId, safeName);
@@ -1252,8 +1299,8 @@ async function startServer() {
     }
 
     const session = verifyFolderSession(req.headers.authorization, folderId);
-    if (!session || session.role !== 'creator') {
-      res.status(403).json({ error: 'Only the Creator can rename files.' });
+    if (!session) {
+      res.status(403).json({ error: 'Unlock this folder with its password to rename files.' });
       return;
     }
 
@@ -1307,8 +1354,8 @@ async function startServer() {
     }
 
     const session = verifyFolderSession(req.headers.authorization, folderId);
-    if (!session || session.role !== 'creator') {
-      res.status(403).json({ error: 'Only the Creator can delete files.' });
+    if (!session) {
+      res.status(403).json({ error: 'Unlock this folder with its password to delete files.' });
       return;
     }
 
@@ -1373,8 +1420,8 @@ async function startServer() {
     }
 
     const session = verifyFolderSession(req.headers.authorization, folderId);
-    if (!session || session.role !== 'creator') {
-      res.status(403).json({ error: 'Only the Creator can restore files.' });
+    if (!session) {
+      res.status(403).json({ error: 'Unlock this folder with its password to restore files.' });
       return;
     }
 
@@ -1408,15 +1455,16 @@ async function startServer() {
   });
 
   app.delete('/api/folders/:folderId', (req, res) => {
-    const { folderId } = req.params;
-    if (!isValidFolderId(folderId)) {
+    const resolved = resolveFolderRowByIdOrSlug(req.params.folderId);
+    if (!resolved || resolved.deletedAt) {
       res.status(404).json({ error: 'Folder not found.' });
       return;
     }
+    const folderId = resolved.id;
 
     const session = verifyFolderSession(req.headers.authorization, folderId);
-    if (!session || session.role !== 'creator') {
-      res.status(403).json({ error: 'Only the Creator can delete this folder.' });
+    if (!session) {
+      res.status(403).json({ error: 'Unlock this folder with its password to delete it.' });
       return;
     }
 
@@ -1430,7 +1478,7 @@ async function startServer() {
       db.prepare('UPDATE folders SET deleted_at = ?, updated_at = ? WHERE id = ?').run(nowIso, nowIso, folderId);
       db.prepare('UPDATE files SET deleted_at = COALESCE(deleted_at, ?), deleted_by = COALESCE(deleted_by, ?) WHERE folder_id = ?').run(
         nowIso,
-        'creator_folder_delete',
+        session.role,
         folderId
       );
       db.exec('COMMIT');
@@ -1446,7 +1494,7 @@ async function startServer() {
       } catch {}
     }
 
-    logAudit(folderId, 'creator', 'folder_deleted', 'Creator deleted entire folder and purged stored files', getClientIp(req));
+    logAudit(folderId, session.role, 'folder_deleted', 'Deleted folder and purged stored files', getClientIp(req));
     res.json({ deleted: true });
   });
 

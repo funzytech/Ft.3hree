@@ -7,7 +7,7 @@ const __dirname = path.dirname(__filename);
 const rootDir = path.resolve(__dirname, '..');
 const distDir = path.resolve(rootDir, 'dist');
 
-const STATIC_SPA_ROUTES = ['pay', 'pay/thanks', 'donate'];
+const STATIC_SPA_ROUTES = ['new-folder', 'view-folder', 'pay', 'pay/thanks', 'donate'];
 
 function normalizeBasePath(rawBase) {
   const trimmed = String(rawBase || '').trim();

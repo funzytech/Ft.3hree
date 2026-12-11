@@ -108,9 +108,23 @@ const playCelebrationSound = () => {
   }
 };
 
-const KNOWN_APP_ROUTES = new Set(['pay', 'donate', 'admin', 'ft-3', 'vault', 'folder']);
+const RESERVED_APP_ROUTES = new Set([
+  'new-folder',
+  'view-folder',
+  'pay',
+  'donate',
+  'admin',
+  'api',
+  'assets',
+  'ft-3',
+  'vault',
+  'folder',
+  'thanks',
+  'index',
+  '404',
+]);
 
-// Lightweight route helpers supporting root (/), GitHub Pages project sites (/<repo>), and user sites (/)
+// Lightweight route helpers supporting root (/), GitHub Pages project sites (/<repo>), and direct /<Folder-Slug>
 function getBasePath(): string {
   if (typeof window === 'undefined') return '';
   const injected = (window as unknown as { __APP_BASE_PATH__?: string }).__APP_BASE_PATH__;
@@ -124,7 +138,7 @@ function getBasePath(): string {
   }
   if (window.location.hostname.includes('github.io')) {
     const segs = (window.location.pathname || '/').split('/').filter(Boolean);
-    if (segs.length > 0 && !KNOWN_APP_ROUTES.has(segs[0].toLowerCase())) {
+    if (segs.length > 0 && !RESERVED_APP_ROUTES.has(segs[0].toLowerCase())) {
       return `/${segs[0]}`;
     }
   }
@@ -154,7 +168,7 @@ function getCurrentRouteInfo(): {
         path = qRoute.startsWith('/') ? qRoute : '/' + qRoute;
       }
       const fParam = params.get('folder');
-      if (fParam && /^[a-zA-Z0-9_-]{1,64}$/.test(fParam)) {
+      if (fParam && /^[a-zA-Z0-9_-]{1,80}$/.test(fParam)) {
         folderId = fParam;
       }
       if (params.get('admin') === '1') {
@@ -163,13 +177,31 @@ function getCurrentRouteInfo(): {
     } catch {}
   }
 
-  const normalizedLower = path.toLowerCase().replace(/\/+$/, '') || '/';
-  const folderMatch = path.match(/^\/(?:ft-3|vault|folder)\/([a-zA-Z0-9_-]{1,64})\/?$/);
-  if (folderMatch) {
-    folderId = folderMatch[1];
-  }
-  if (normalizedLower === '/admin') {
+  const normalizedTrimmed = path.replace(/\/+$/, '') || '/';
+  const normalizedLower = normalizedTrimmed.toLowerCase();
+
+  // Backward-compatible legacy prefixed folder routes (/ft-3/:slug, /vault/:slug, /folder/:slug)
+  const legacyFolderMatch = normalizedTrimmed.match(/^\/(?:ft-3|vault|folder)\/([a-zA-Z0-9_-]{1,80})$/i);
+  if (legacyFolderMatch) {
+    folderId = legacyFolderMatch[1];
+  } else if (normalizedLower === '/admin') {
     adminFlag = true;
+  } else if (
+    normalizedLower !== '/' &&
+    normalizedLower !== '/new-folder' &&
+    normalizedLower !== '/view-folder' &&
+    normalizedLower !== '/pay' &&
+    normalizedLower !== '/donate' &&
+    normalizedLower !== '/pay/thanks'
+  ) {
+    // Dynamic root-level permanent folder slug route: /<Folder-Slug>
+    const rootSegMatch = normalizedTrimmed.match(/^\/([a-zA-Z0-9_-]{2,80})$/);
+    if (rootSegMatch) {
+      const candidate = rootSegMatch[1];
+      if (!RESERVED_APP_ROUTES.has(candidate.toLowerCase()) && !candidate.includes('.')) {
+        folderId = candidate;
+      }
+    }
   }
 
   return { route: normalizedLower, folderId, adminFlag };
@@ -190,7 +222,7 @@ function syncBrowserUrl(route: string, replace = false): void {
 }
 
 export default function App() {
-  // Payment Section Modal State (bottom-right circular Pay button)
+  // Payment Section Modal State
   const [isDonateModalOpen, setIsDonateModalOpen] = useState<boolean>(false);
   const [isDonateModalClosing, setIsDonateModalClosing] = useState<boolean>(false);
   const [showDonationThankYou, setShowDonationThankYou] = useState<boolean>(false);
@@ -214,11 +246,11 @@ export default function App() {
     } catch {}
   }, []);
 
-  // GitHub-style Repo/Folder share link (/ft-3/<folder-slug>)
+  // Permanent direct root-level folder URL (https://<origin><base>/<Folder-Slug>)
   const getShareUrl = useCallback((slugOrId: string) => {
-    if (typeof window === 'undefined') return `/ft-3/${slugOrId}`;
+    if (typeof window === 'undefined') return `/${slugOrId}`;
     const base = getBasePath();
-    return `${window.location.origin}${base}/ft-3/${encodeURIComponent(slugOrId)}`;
+    return `${window.location.origin}${base}/${encodeURIComponent(slugOrId)}`;
   }, []);
 
   // Desktop vs Mobile/Tablet detection
@@ -262,13 +294,15 @@ export default function App() {
     return () => window.removeEventListener('resize', handleDeviceCheck);
   }, []);
 
-  // Direct route handling (/pay, /donate, /pay/thanks, /ft-3/:slug, /folder/:id, ?folder=, /admin, ?admin=1)
+  // Direct permanent route handling (/new-folder, /view-folder, /pay, /donate, /pay/thanks, /<Folder-Slug>, /admin)
   useEffect(() => {
     const applyRouteState = () => {
       const { route, folderId, adminFlag } = getCurrentRouteInfo();
 
       if (folderId) {
         setActiveFolderId(folderId);
+        setIsCreateWizardOpen(false);
+        setIsViewFolderOpen(false);
         setIsDonateModalOpen(false);
         setShowDonationThankYou(false);
         setIsAdminModalOpen(false);
@@ -277,17 +311,35 @@ export default function App() {
 
       if (adminFlag) {
         setIsAdminModalOpen(true);
+        setIsCreateWizardOpen(false);
+        setIsViewFolderOpen(false);
         setActiveFolderId(null);
         setIsDonateModalOpen(false);
         setShowDonationThankYou(false);
         return;
       }
 
-      if (route === '/pay' || route === '/donate') {
+      if (route === '/new-folder') {
+        setIsCreateWizardOpen(true);
+        setIsViewFolderOpen(false);
+        setActiveFolderId(null);
+        setIsDonateModalOpen(false);
+        setShowDonationThankYou(false);
+        setIsAdminModalOpen(false);
+      } else if (route === '/view-folder') {
+        setIsViewFolderOpen(true);
+        setIsCreateWizardOpen(false);
+        setActiveFolderId(null);
+        setIsDonateModalOpen(false);
+        setShowDonationThankYou(false);
+        setIsAdminModalOpen(false);
+      } else if (route === '/pay' || route === '/donate') {
         setShowDonationThankYou(false);
         setIsDonationThankYouClosing(false);
         setIsDonateModalOpen(true);
         setIsDonateModalClosing(false);
+        setIsCreateWizardOpen(false);
+        setIsViewFolderOpen(false);
         setActiveFolderId(null);
         setIsAdminModalOpen(false);
       } else if (route === '/pay/thanks') {
@@ -295,9 +347,13 @@ export default function App() {
         setIsDonateModalClosing(false);
         setShowDonationThankYou(true);
         setIsDonationThankYouClosing(false);
+        setIsCreateWizardOpen(false);
+        setIsViewFolderOpen(false);
         setActiveFolderId(null);
         setIsAdminModalOpen(false);
       } else {
+        setIsCreateWizardOpen(false);
+        setIsViewFolderOpen(false);
         setIsDonateModalOpen(false);
         setIsDonateModalClosing(false);
         setShowDonationThankYou(false);
@@ -313,6 +369,10 @@ export default function App() {
       syncBrowserUrl('/pay', true);
     } else if (initial.route === '/pay/thanks') {
       syncBrowserUrl('/pay/thanks', true);
+    } else if (initial.route === '/new-folder') {
+      syncBrowserUrl('/new-folder', true);
+    } else if (initial.route === '/view-folder') {
+      syncBrowserUrl('/view-folder', true);
     }
 
     const onPopState = () => applyRouteState();
@@ -320,15 +380,54 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  const handleOpenDonateModal = (e?: React.MouseEvent) => {
-    if (e) e.stopPropagation();
+  const handleOpenCreateWizard = useCallback(() => {
     triggerHaptic(15);
+    setIsViewFolderOpen(false);
+    setIsDonateModalOpen(false);
     setShowDonationThankYou(false);
-    setIsDonationThankYouClosing(false);
-    setIsDonateModalOpen(true);
-    setIsDonateModalClosing(false);
-    syncBrowserUrl('/pay', false);
-  };
+    setActiveFolderId(null);
+    setIsAdminModalOpen(false);
+    setIsCreateWizardOpen(true);
+    syncBrowserUrl('/new-folder', false);
+  }, [triggerHaptic]);
+
+  const handleCloseCreateWizard = useCallback(() => {
+    setIsCreateWizardOpen(false);
+    syncBrowserUrl('/', false);
+  }, []);
+
+  const handleOpenViewFolder = useCallback(() => {
+    triggerHaptic(15);
+    setIsCreateWizardOpen(false);
+    setIsDonateModalOpen(false);
+    setShowDonationThankYou(false);
+    setActiveFolderId(null);
+    setIsAdminModalOpen(false);
+    setIsViewFolderOpen(true);
+    syncBrowserUrl('/view-folder', false);
+  }, [triggerHaptic]);
+
+  const handleCloseViewFolder = useCallback(() => {
+    setIsViewFolderOpen(false);
+    syncBrowserUrl('/', false);
+  }, []);
+
+  const handleOpenDonateModal = useCallback(
+    (e?: React.MouseEvent) => {
+      if (e) e.stopPropagation();
+      triggerHaptic(15);
+      setIsCreateWizardOpen(false);
+      setIsViewFolderOpen(false);
+      setActiveFolderId(null);
+      setIsAdminModalOpen(false);
+      setShowDonationThankYou(false);
+      setIsDonationThankYouClosing(false);
+      setIsDonateModalOpen(true);
+      setIsDonateModalClosing(false);
+      syncBrowserUrl('/pay', false);
+    },
+    [triggerHaptic]
+  );
 
   const handleCloseDonateModal = useCallback(() => {
     if (isDonateModalClosing) return;
@@ -351,8 +450,13 @@ export default function App() {
   }, [isDonationThankYouClosing]);
 
   const handleOpenFolder = useCallback((folderIdOrSlug: string) => {
+    setIsCreateWizardOpen(false);
+    setIsViewFolderOpen(false);
+    setIsDonateModalOpen(false);
+    setShowDonationThankYou(false);
+    setIsAdminModalOpen(false);
     setActiveFolderId(folderIdOrSlug);
-    syncBrowserUrl(`/ft-3/${folderIdOrSlug}`, false);
+    syncBrowserUrl(`/${encodeURIComponent(folderIdOrSlug)}`, false);
   }, []);
 
   const handleCloseFolder = useCallback(() => {
@@ -361,6 +465,11 @@ export default function App() {
   }, []);
 
   const handleOpenAdmin = useCallback(() => {
+    setIsCreateWizardOpen(false);
+    setIsViewFolderOpen(false);
+    setActiveFolderId(null);
+    setIsDonateModalOpen(false);
+    setShowDonationThankYou(false);
     setIsAdminModalOpen(true);
     syncBrowserUrl('/admin', false);
   }, []);
@@ -370,24 +479,50 @@ export default function App() {
     syncBrowserUrl('/', false);
   }, []);
 
-  // Escape key closes active modal
+  // Global keyboard shortcuts (Alt+N -> /new-folder, Alt+F -> /view-folder, Alt+P -> /pay) & Escape
   useEffect(() => {
+    const isTypingTarget = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+      if (target.isContentEditable) return true;
+      return Boolean(target.closest('input, textarea, select, [contenteditable="true"]'));
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      if (showDonationThankYou && !isDonationThankYouClosing) {
-        handleCloseThankYou();
-      } else if (isDonateModalOpen && !isDonateModalClosing) {
-        handleCloseDonateModal();
-      } else if (isCreateWizardOpen) {
-        setIsCreateWizardOpen(false);
-      } else if (isViewFolderOpen) {
-        setIsViewFolderOpen(false);
-      } else if (activeFolderId) {
-        handleCloseFolder();
-      } else if (isAdminModalOpen) {
-        handleCloseAdmin();
+      if (e.key === 'Escape') {
+        if (showDonationThankYou && !isDonationThankYouClosing) {
+          handleCloseThankYou();
+        } else if (isDonateModalOpen && !isDonateModalClosing) {
+          handleCloseDonateModal();
+        } else if (isCreateWizardOpen) {
+          handleCloseCreateWizard();
+        } else if (isViewFolderOpen) {
+          handleCloseViewFolder();
+        } else if (activeFolderId) {
+          handleCloseFolder();
+        } else if (isAdminModalOpen) {
+          handleCloseAdmin();
+        }
+        return;
+      }
+
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        if (isTypingTarget(e.target)) return;
+        const key = e.key.toLowerCase();
+        if (key === 'n') {
+          e.preventDefault();
+          handleOpenCreateWizard();
+        } else if (key === 'f') {
+          e.preventDefault();
+          handleOpenViewFolder();
+        } else if (key === 'p') {
+          e.preventDefault();
+          handleOpenDonateModal();
+        }
       }
     };
+
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
@@ -401,12 +536,17 @@ export default function App() {
     isAdminModalOpen,
     handleCloseThankYou,
     handleCloseDonateModal,
+    handleCloseCreateWizard,
+    handleCloseViewFolder,
     handleCloseFolder,
     handleCloseAdmin,
+    handleOpenCreateWizard,
+    handleOpenViewFolder,
+    handleOpenDonateModal,
   ]);
 
   const fireCelebrationFanfare = useCallback(() => {
-    const palette = ['#f59e0b', '#d97706', '#fbbf24', '#f43f5e', '#10b981', '#fde68a'];
+    const palette = ['#f59e0b', '#ea580c', '#fbbf24', '#f43f5e', '#10b981', '#fde68a'];
     try {
       confetti({
         particleCount: 65,
@@ -490,19 +630,19 @@ export default function App() {
         ))}
       </div>
 
-      {/* Centered Single Hero Card with Two Actions: Create your folder & View your folder */}
+      {/* Centered Single Hero Card with Three Primary Actions */}
       <main className="relative z-10 flex flex-col items-center justify-center w-full max-w-[440px]">
         <motion.div
           initial={{ opacity: 0, y: 14, scale: 0.97 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
           transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
-          className="liquid-glass-menu w-full rounded-[32px] px-7 py-9 sm:px-9 sm:py-10 flex flex-col items-center text-center gap-5 shadow-[0_24px_54px_-12px_rgba(95,70,40,0.34)]"
+          className="liquid-glass-menu w-full rounded-[32px] px-7 py-9 sm:px-9 sm:py-10 flex flex-col items-center text-center gap-5 shadow-[0_24px_54px_-12px_rgba(95,70,40,0.34)] border border-orange-400/20"
         >
           <div className="glass-glow-rim" aria-hidden="true" />
 
           {/* Brand Emblem & Identity (FT.3hree · Shiv Kumar) */}
           <div className="flex flex-col items-center gap-3">
-            <div className="h-20 w-20 sm:h-22 sm:w-22 rounded-2xl bg-white/85 border-2 border-white/95 shadow-[0_10px_24px_-6px_rgba(65,42,18,0.34)] overflow-hidden flex items-center justify-center p-0.5">
+            <div className="h-20 w-20 sm:h-22 sm:w-22 rounded-2xl bg-white/90 border-2 border-orange-500/35 shadow-[0_10px_24px_-6px_rgba(234,88,12,0.28)] overflow-hidden flex items-center justify-center p-0.5">
               {!logoError ? (
                 <img
                   src={profileImageSrc}
@@ -522,39 +662,42 @@ export default function App() {
                 FT.3hree
               </h1>
               <p className="text-xs sm:text-sm font-semibold text-[#6d5138]">
-                Support Creator · Shiv Kumar
+                Shiv Kumar
               </p>
             </div>
           </div>
 
-          <p className="text-xs sm:text-sm font-medium text-[#593e28] max-w-[340px] leading-relaxed">
-            Create password-protected cloud folders and share files securely in original quality.
+          <p className="text-xs sm:text-sm font-medium text-[#593e28] max-w-[330px] leading-relaxed">
+            Private password-protected cloud folders with original quality storage.
           </p>
 
-          {/* Two Folder Action Boxes inside the Centered Card */}
-          <div className="w-full max-w-[280px] flex flex-col gap-3 pt-1">
+          {/* Primary Actions inside the Centered Card */}
+          <div className="w-full max-w-[290px] flex flex-col gap-3 pt-1">
             <button
               type="button"
-              onClick={() => {
-                triggerHaptic(15);
-                setIsCreateWizardOpen(true);
-              }}
-              className="w-full py-3.5 px-6 rounded-2xl bg-gradient-to-r from-[#3a2210] via-[#2c1708] to-[#1e0f05] hover:from-[#2c1708] hover:to-black text-[#fffaf2] font-['Outfit',sans-serif] font-extrabold text-base tracking-tight shadow-[0_12px_26px_-8px_rgba(44,23,8,0.48),inset_0_1px_1px_rgba(255,255,255,0.24)] active:scale-[0.98] transition-all duration-200 cursor-pointer border border-[#c7a77b]/45 inline-flex items-center justify-center gap-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#593e28]"
+              onClick={handleOpenCreateWizard}
+              className="w-full py-3.5 px-6 rounded-2xl bg-gradient-to-r from-[#FF8C00] via-[#ea580c] to-[#c2410c] hover:from-[#f97316] hover:to-[#9a3412] text-white font-['Outfit',sans-serif] font-extrabold text-base tracking-tight shadow-[0_12px_26px_-8px_rgba(234,88,12,0.52),inset_0_1px_1px_rgba(255,255,255,0.3)] active:scale-[0.98] transition-all duration-200 cursor-pointer border border-orange-300/40 inline-flex items-center justify-center gap-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ea580c]"
             >
               <FolderPlus className="h-5 w-5" />
-              <span>Create your folder</span>
+              <span>Create New Folder</span>
             </button>
 
             <button
               type="button"
-              onClick={() => {
-                triggerHaptic(15);
-                setIsViewFolderOpen(true);
-              }}
-              className="w-full py-3 px-6 rounded-2xl bg-white/80 hover:bg-white text-[#2c1708] font-['Outfit',sans-serif] font-extrabold text-sm sm:text-[15px] tracking-tight shadow-[0_8px_20px_-6px_rgba(65,42,18,0.22)] active:scale-[0.98] transition-all duration-200 cursor-pointer border border-[#a68d6a]/40 inline-flex items-center justify-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#593e28]"
+              onClick={handleOpenViewFolder}
+              className="w-full py-3 px-6 rounded-2xl bg-white/85 hover:bg-white text-[#2c1708] font-['Outfit',sans-serif] font-extrabold text-sm sm:text-[15px] tracking-tight shadow-[0_8px_20px_-6px_rgba(65,42,18,0.2)] active:scale-[0.98] transition-all duration-200 cursor-pointer border border-orange-500/30 hover:border-orange-500/60 inline-flex items-center justify-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ea580c]"
             >
-              <FolderOpen className="h-4 w-4" />
-              <span>View your folder</span>
+              <FolderOpen className="h-4 w-4 text-[#ea580c]" />
+              <span>View Your Folders</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleOpenDonateModal}
+              className="w-full py-2.5 px-6 rounded-2xl bg-orange-50/75 hover:bg-white text-[#9a3412] font-['Outfit',sans-serif] font-bold text-sm tracking-tight active:scale-[0.98] transition-all duration-200 cursor-pointer border border-orange-400/35 inline-flex items-center justify-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ea580c]"
+            >
+              <IndianRupee className="h-4 w-4 text-[#ea580c]" />
+              <span>Payment Page</span>
             </button>
           </div>
         </motion.div>
@@ -566,20 +709,20 @@ export default function App() {
           <button
             type="button"
             onClick={handleOpenAdmin}
-            className="hover:text-[#241407] underline-offset-2 hover:underline cursor-pointer transition-colors"
+            className="hover:text-[#ea580c] underline-offset-2 hover:underline cursor-pointer transition-colors"
           >
             Vault Admin
           </button>
         </footer>
       </main>
 
-      {/* Bottom-Right Circular "Pay" Icon Button (opens Donate Now & Supporter Feed) */}
+      {/* Bottom-Right Circular "Pay" Icon Button */}
       <button
         type="button"
         onClick={handleOpenDonateModal}
-        aria-label="Open Payment Section (Donate Now & Supporters)"
-        title="Pay / Support Creator"
-        className="fixed bottom-5 right-5 z-40 h-14 w-14 rounded-full bg-gradient-to-br from-[#3a2210] via-[#2c1708] to-[#1a0c04] hover:from-[#2c1708] hover:to-black text-[#fffaf2] border border-[#d6b78b]/55 shadow-[0_14px_30px_-6px_rgba(44,23,8,0.55),inset_0_1px_1px_rgba(255,255,255,0.28)] flex flex-col items-center justify-center gap-0.5 cursor-pointer active:scale-95 transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#593e28] focus-visible:ring-offset-2 focus-visible:ring-offset-[#e6d5b7]"
+        aria-label="Open Payment Page"
+        title="Pay / Support Creator (Alt+P)"
+        className="fixed bottom-5 right-5 z-40 h-14 w-14 rounded-full bg-gradient-to-br from-[#FF8C00] via-[#ea580c] to-[#c2410c] hover:from-[#f97316] hover:to-[#9a3412] text-white border border-orange-200/60 shadow-[0_14px_30px_-6px_rgba(234,88,12,0.52),inset_0_1px_1px_rgba(255,255,255,0.35)] flex flex-col items-center justify-center gap-0.5 cursor-pointer active:scale-95 transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ea580c] focus-visible:ring-offset-2 focus-visible:ring-offset-[#e6d5b7]"
       >
         <IndianRupee className="h-4 w-4 stroke-[2.5]" />
         <span className="font-['Outfit',sans-serif] font-extrabold text-[10px] leading-none tracking-wide">
@@ -587,37 +730,38 @@ export default function App() {
         </span>
       </button>
 
-      {/* Create Cloud Folder Wizard (2 Simple Steps -> Auto Opens Folder) */}
+      {/* 4-Step Create Cloud Folder Wizard (/new-folder) */}
       {isCreateWizardOpen && (
         <CreateFolderWizard
-          onClose={() => setIsCreateWizardOpen(false)}
+          onClose={handleCloseCreateWizard}
           onFolderCreated={() => {}}
           onOpenFolder={handleOpenFolder}
+          getShareUrl={getShareUrl}
         />
       )}
 
-      {/* View Your Folder Search Modal (Smart Similar-Name Search -> Password Gate) */}
+      {/* View Your Folders Smart Search (/view-folder) */}
       {isViewFolderOpen && (
         <ViewFolderModal
-          onClose={() => setIsViewFolderOpen(false)}
+          onClose={handleCloseViewFolder}
           onSelectFolder={(folder) => {
-            setIsViewFolderOpen(false);
             handleOpenFolder(folder.slug || folder.id);
           }}
         />
       )}
 
-      {/* Password-Protected Folder Explorer Modal */}
+      {/* Password-Protected Folder Explorer Modal (/<Folder-Slug>) */}
       {activeFolderId && (
         <FolderExplorerModal
           folderId={activeFolderId}
           onClose={handleCloseFolder}
           onFolderChanged={() => {}}
+          onSearchFolders={handleOpenViewFolder}
           getShareUrl={getShareUrl}
         />
       )}
 
-      {/* Discreet Vault Admin Console */}
+      {/* Discreet Vault Admin Console (/admin) */}
       {isAdminModalOpen && (
         <VaultAdminModal
           onClose={handleCloseAdmin}
@@ -625,7 +769,7 @@ export default function App() {
         />
       )}
 
-      {/* Two-Feature Payment Section Modal (Donate Now + Supporter Feed) */}
+      {/* Payment Section Modal (/pay) */}
       {isDonateModalOpen && (
         <PaymentSectionModal
           isClosing={isDonateModalClosing}
@@ -636,7 +780,7 @@ export default function App() {
         />
       )}
 
-      {/* Celebratory Thank-You Confirmation Popup + Optional Donor Profile Submission */}
+      {/* Celebratory Thank-You Confirmation Popup */}
       {showDonationThankYou && (
         <div
           onClick={handleCloseThankYou}

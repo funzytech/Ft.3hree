@@ -113,6 +113,46 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    // Validation Blueprint: PublicFolder (strictly zero passwords, creator PII, or file URLs)
+    function isValidPublicFolder(data, folderId) {
+      return data.keys().hasAll([
+          'id',
+          'slug',
+          'name',
+          'fileCount',
+          'usedBytes',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'slug',
+          'name',
+          'fileCount',
+          'usedBytes',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id is string
+        && data.id == folderId
+        && isValidId(data.id)
+        && data.slug is string
+        && data.slug.size() >= 2
+        && data.slug.size() <= 96
+        && data.slug.matches('^[a-zA-Z0-9-]+$')
+        && data.name is string
+        && data.name.size() >= 2
+        && data.name.size() <= 80
+        && data.fileCount is number
+        && data.fileCount >= 0
+        && data.fileCount <= 100000
+        && data.usedBytes is number
+        && data.usedBytes >= 0
+        && data.usedBytes <= 1099511627776
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // Admin registry: strictly read-only for the admin themselves, never client-writable
     match /admins/{adminId} {
       allow get: if isValidId(adminId) && isOwner(adminId);
@@ -162,6 +202,26 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().diff(existing()).affectedKeys().hasOnly(['verificationStatus']);
       allow delete: if isValidId(supporterId) && isAdmin();
+    }
+
+    // Public Searchable Cloud Folder Index (strictly no passwords, creator PII, or file contents)
+    match /public_folders/{folderId} {
+      allow get: if isValidId(folderId) && existing().slug is string;
+      allow list: if existing().slug is string || isAdminEmail();
+      allow create: if isValidId(folderId)
+        && isValidPublicFolder(incoming(), folderId)
+        && incoming().fileCount == 0
+        && incoming().usedBytes == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(folderId)
+        && isAdmin()
+        && isValidPublicFolder(incoming(), folderId)
+        && incoming().id == existing().id
+        && incoming().slug == existing().slug
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(folderId) && isAdmin();
     }
 
     // Legacy collections preserved and hardened to admin-only

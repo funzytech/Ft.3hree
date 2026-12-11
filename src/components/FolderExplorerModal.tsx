@@ -16,6 +16,7 @@ import {
   Lock,
   LogOut,
   Music,
+  RotateCcw,
   Search,
   Share2,
   Trash2,
@@ -33,6 +34,7 @@ import {
   getFolderSession,
   listFolderFiles,
   PublicFolderItem,
+  renameCloudFolder,
   renameVaultFile,
   signFileAccessUrl,
   unlockFolder,
@@ -45,12 +47,14 @@ interface FolderExplorerModalProps {
   folderId: string;
   onClose: () => void;
   onFolderChanged: () => void;
+  onSearchFolders?: () => void;
   getShareUrl: (slugOrId: string) => string;
 }
 
 interface ActiveUploadRow {
   localId: string;
   name: string;
+  file: File;
   progress: UploadProgressInfo;
 }
 
@@ -106,6 +110,7 @@ export const FolderExplorerModal: React.FC<FolderExplorerModalProps> = ({
   folderId,
   onClose,
   onFolderChanged,
+  onSearchFolders,
   getShareUrl,
 }) => {
   const [meta, setMeta] = useState<PublicFolderItem | null>(null);
@@ -145,7 +150,9 @@ export const FolderExplorerModal: React.FC<FolderExplorerModalProps> = ({
   const [actionBusyId, setActionBusyId] = useState<string | null>(null);
   const [actionBanner, setActionBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  // Rename / Delete state
+  // Rename / Delete state (files + folder display name)
+  const [isRenamingFolder, setIsRenamingFolder] = useState(false);
+  const [folderRenameValue, setFolderRenameValue] = useState('');
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const [confirmTrashId, setConfirmTrashId] = useState<string | null>(null);
@@ -229,6 +236,35 @@ export const FolderExplorerModal: React.FC<FolderExplorerModalProps> = ({
     }
   };
 
+  const runSingleUpload = async (localId: string, file: File) => {
+    setUploads((prev) =>
+      prev.map((u) =>
+        u.localId === localId
+          ? { ...u, progress: { loadedBytes: 0, totalBytes: file.size, percent: 2, status: 'hashing' } }
+          : u
+      )
+    );
+    try {
+      await uploadFileResumable(canonicalId, file, (progress) => {
+        setUploads((prev) => prev.map((u) => (u.localId === localId ? { ...u, progress } : u)));
+      });
+      await loadFiles();
+      onFolderChanged();
+      setTimeout(() => {
+        setUploads((prev) => prev.filter((u) => u.localId !== localId));
+      }, 1200);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Upload failed';
+      setUploads((prev) =>
+        prev.map((u) =>
+          u.localId === localId
+            ? { ...u, progress: { loadedBytes: 0, totalBytes: file.size, percent: 0, status: 'error', error: msg } }
+            : u
+        )
+      );
+    }
+  };
+
   const handleUploadFiles = async (incomingFiles: FileList | File[]) => {
     if (!session) return;
     const list = Array.from(incomingFiles);
@@ -241,30 +277,16 @@ export const FolderExplorerModal: React.FC<FolderExplorerModalProps> = ({
         {
           localId,
           name: file.name,
+          file,
           progress: { loadedBytes: 0, totalBytes: file.size, percent: 2, status: 'hashing' },
         },
       ]);
-
-      try {
-        await uploadFileResumable(canonicalId, file, (progress) => {
-          setUploads((prev) => prev.map((u) => (u.localId === localId ? { ...u, progress } : u)));
-        });
-        await loadFiles();
-        onFolderChanged();
-        setTimeout(() => {
-          setUploads((prev) => prev.filter((u) => u.localId !== localId));
-        }, 1200);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Upload failed';
-        setUploads((prev) =>
-          prev.map((u) =>
-            u.localId === localId
-              ? { ...u, progress: { loadedBytes: 0, totalBytes: file.size, percent: 0, status: 'error', error: msg } }
-              : u
-          )
-        );
-      }
+      await runSingleUpload(localId, file);
     }
+  };
+
+  const handleRetryUpload = async (row: ActiveUploadRow) => {
+    await runSingleUpload(row.localId, row.file);
   };
 
   const handleOpenPreview = async (file: VaultFileItem) => {
@@ -300,6 +322,25 @@ export const FolderExplorerModal: React.FC<FolderExplorerModalProps> = ({
       document.body.removeChild(a);
     } catch (err) {
       setActionBanner({ type: 'err', text: err instanceof Error ? err.message : 'Download failed.' });
+    } finally {
+      setActionBusyId(null);
+    }
+  };
+
+  const handleFolderRenameSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = folderRenameValue.trim();
+    if (trimmed.length < 2 || actionBusyId === 'folder-rename') return;
+    setActionBusyId('folder-rename');
+    setActionBanner(null);
+    try {
+      const res = await renameCloudFolder(canonicalId, trimmed);
+      setMeta((prev) => (prev ? { ...prev, name: res.folder.name } : res.folder));
+      setIsRenamingFolder(false);
+      onFolderChanged();
+      setActionBanner({ type: 'ok', text: 'Folder renamed. Permanent link stays unchanged.' });
+    } catch (err) {
+      setActionBanner({ type: 'err', text: err instanceof Error ? err.message : 'Could not rename folder.' });
     } finally {
       setActionBusyId(null);
     }
@@ -395,16 +436,59 @@ export const FolderExplorerModal: React.FC<FolderExplorerModalProps> = ({
       >
         <div className="glass-glow-rim" aria-hidden="true" />
 
-        {/* Top Header with Folder Name + Top-Right Share Icon & Close Button */}
-        <div className="flex items-start justify-between gap-3 border-b border-[#a68d6a]/25 pb-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="h-10 w-10 rounded-xl bg-[#2c1708] text-[#fffaf2] flex items-center justify-center shrink-0">
+        {/* Top Header with Folder Name, Inline Rename, Share & Close Button */}
+        <div className="flex items-start justify-between gap-3 border-b border-orange-500/20 pb-3">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            <div className="h-10 w-10 rounded-xl bg-gradient-to-br from-[#FF8C00] to-[#ea580c] text-white flex items-center justify-center shrink-0 shadow-sm">
               <FolderLock className="h-5 w-5" />
             </div>
-            <div className="min-w-0">
-              <h2 className="font-['Outfit',sans-serif] font-extrabold text-base sm:text-lg text-[#241407] leading-tight truncate">
-                {meta?.name || 'Cloud Folder'}
-              </h2>
+            <div className="min-w-0 flex-1">
+              {isRenamingFolder && session ? (
+                <form onSubmit={handleFolderRenameSubmit} className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    autoFocus
+                    maxLength={80}
+                    value={folderRenameValue}
+                    onChange={(e) => setFolderRenameValue(e.target.value)}
+                    className="flex-1 min-w-0 px-2.5 py-1 rounded-lg bg-white border border-orange-500 text-sm font-bold text-[#241407] focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={actionBusyId === 'folder-rename'}
+                    className="py-1 px-2.5 rounded-lg bg-[#ea580c] text-white text-xs font-bold cursor-pointer shrink-0"
+                  >
+                    Save
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsRenamingFolder(false)}
+                    className="py-1 px-2 rounded-lg bg-white text-xs font-bold text-[#593e28] cursor-pointer shrink-0"
+                  >
+                    Cancel
+                  </button>
+                </form>
+              ) : (
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <h2 className="font-['Outfit',sans-serif] font-extrabold text-base sm:text-lg text-[#241407] leading-tight truncate">
+                    {meta?.name || 'Cloud Folder'}
+                  </h2>
+                  {meta && session && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFolderRenameValue(meta.name);
+                        setIsRenamingFolder(true);
+                      }}
+                      title="Rename folder (keeps link)"
+                      aria-label="Rename folder"
+                      className="p-1 rounded-lg text-[#6d5138] hover:text-[#ea580c] hover:bg-orange-50 cursor-pointer shrink-0"
+                    >
+                      <Edit3 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              )}
               <p className="text-xs font-medium text-[#6d5138] truncate tabular-nums">
                 {session
                   ? `${files.length} ${files.length === 1 ? 'file' : 'files'} · ${formatBytes(usedBytes)} · Original Quality`
@@ -423,11 +507,11 @@ export const FolderExplorerModal: React.FC<FolderExplorerModalProps> = ({
                   setCopiedLink(true);
                   setTimeout(() => setCopiedLink(false), 1800);
                 }}
-                title="Share Folder Link"
+                title="Share Permanent Folder Link"
                 aria-label="Share folder"
-                className="h-9 px-3 rounded-full bg-white/80 hover:bg-white text-[#241407] border border-white/90 inline-flex items-center gap-1.5 text-xs font-bold transition-colors cursor-pointer shadow-2xs"
+                className="h-9 px-3 rounded-full bg-white/85 hover:bg-white text-[#241407] border border-orange-400/35 inline-flex items-center gap-1.5 text-xs font-bold transition-colors cursor-pointer shadow-2xs"
               >
-                <Share2 className="h-4 w-4" />
+                <Share2 className="h-4 w-4 text-[#ea580c]" />
                 <span className="hidden sm:inline">{copiedLink ? 'Copied' : 'Share'}</span>
               </button>
             )}
@@ -435,18 +519,18 @@ export const FolderExplorerModal: React.FC<FolderExplorerModalProps> = ({
               type="button"
               onClick={onClose}
               aria-label="Close folder"
-              className="h-9 w-9 rounded-full bg-white/75 hover:bg-white text-[#3a2210] border border-white/85 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+              className="h-9 w-9 rounded-full bg-white/80 hover:bg-white text-[#3a2210] border border-orange-400/30 flex items-center justify-center transition-colors cursor-pointer shrink-0"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
         </div>
 
-        {/* Shareable GitHub-style Folder URL Drawer */}
+        {/* Shareable Permanent Folder URL Drawer */}
         {meta && session && showShareBox && (
-          <div className="rounded-2xl bg-white/85 border border-[#a68d6a]/30 p-3.5 flex flex-col gap-2">
+          <div className="rounded-2xl bg-white/88 border border-orange-400/35 p-3.5 flex flex-col gap-2">
             <div className="flex items-center justify-between text-xs font-bold text-[#241407]">
-              <span>Folder Share Link (opens password lock screen)</span>
+              <span>Permanent Folder Link (opens password lock screen)</span>
               <button
                 type="button"
                 onClick={() => setShowShareBox(false)}
@@ -461,7 +545,7 @@ export const FolderExplorerModal: React.FC<FolderExplorerModalProps> = ({
                 readOnly
                 value={shareUrl}
                 onClick={(e) => (e.target as HTMLInputElement).select()}
-                className="flex-1 px-3 py-2 rounded-xl bg-[#faf4ea] border border-[#a68d6a]/35 text-xs font-mono text-[#241407] select-all"
+                className="flex-1 px-3 py-2 rounded-xl bg-[#faf4ea] border border-orange-400/35 text-xs font-mono text-[#241407] select-all"
               />
               <button
                 type="button"
@@ -470,10 +554,10 @@ export const FolderExplorerModal: React.FC<FolderExplorerModalProps> = ({
                   setCopiedLink(true);
                   setTimeout(() => setCopiedLink(false), 1800);
                 }}
-                className="py-2 px-3.5 rounded-xl bg-[#2c1708] text-[#fffaf2] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                className="py-2 px-3.5 rounded-xl bg-gradient-to-r from-[#FF8C00] to-[#ea580c] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
               >
                 {copiedLink ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                {copiedLink ? 'Copied' : 'Copy'}
+                {copiedLink ? 'Copied' : 'Copy Link'}
               </button>
             </div>
           </div>
@@ -487,25 +571,39 @@ export const FolderExplorerModal: React.FC<FolderExplorerModalProps> = ({
         )}
 
         {metaError && !meta && (
-          <div className="rounded-2xl bg-white/80 border border-rose-200 p-5 text-center flex flex-col items-center gap-2">
-            <AlertTriangle className="h-7 w-7 text-rose-700" />
-            <p className="text-sm font-bold text-[#241407]">{metaError}</p>
-            <button
-              type="button"
-              onClick={onClose}
-              className="mt-1 py-2 px-5 rounded-xl bg-[#2c1708] text-[#fffaf2] text-xs font-bold cursor-pointer"
-            >
-              Close
-            </button>
+          <div className="rounded-2xl bg-white/85 border border-rose-200 p-6 text-center flex flex-col items-center gap-3">
+            <AlertTriangle className="h-8 w-8 text-rose-700" />
+            <div>
+              <p className="text-sm font-extrabold text-[#241407]">Folder Not Found</p>
+              <p className="text-xs font-medium text-[#6d5138] mt-1">{metaError}</p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2 mt-1">
+              {onSearchFolders && (
+                <button
+                  type="button"
+                  onClick={onSearchFolders}
+                  className="py-2 px-4 rounded-xl bg-gradient-to-r from-[#FF8C00] to-[#ea580c] text-white text-xs font-bold cursor-pointer"
+                >
+                  Search Folders
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onClose}
+                className="py-2 px-4 rounded-xl bg-white border border-[#a68d6a]/35 text-[#3a2210] text-xs font-bold cursor-pointer"
+              >
+                Go Home
+              </button>
+            </div>
           </div>
         )}
 
-        {/* SIMPLE PASSWORD GATE (When Locked) */}
+        {/* PASSWORD GATE (When Locked) */}
         {!isLoadingMeta && !metaError && meta && !session && (
           <form onSubmit={handleUnlockSubmit} className="flex flex-col gap-3 max-w-[400px] w-full mx-auto py-3">
-            <div className="rounded-2xl bg-white/75 border border-[#a68d6a]/30 p-4 flex flex-col gap-3">
+            <div className="rounded-2xl bg-white/85 border border-orange-400/35 p-4 flex flex-col gap-3">
               <div className="flex items-center gap-2 text-xs font-bold text-[#3a2210]">
-                <Lock className="h-4 w-4 text-[#593e28]" />
+                <Lock className="h-4 w-4 text-[#ea580c]" />
                 <span>Enter folder password to view &amp; manage files</span>
               </div>
 
@@ -517,7 +615,7 @@ export const FolderExplorerModal: React.FC<FolderExplorerModalProps> = ({
                   value={secretInput}
                   onChange={(e) => setSecretInput(e.target.value)}
                   placeholder="Enter password..."
-                  className="w-full pl-3.5 pr-10 py-2.5 rounded-xl bg-white border border-[#a68d6a]/35 text-sm font-medium text-[#241407] placeholder-[#9c8269] focus:outline-none focus:ring-2 focus:ring-[#593e28]"
+                  className="w-full pl-3.5 pr-10 py-2.5 rounded-xl bg-white border border-orange-400/35 text-sm font-medium text-[#241407] placeholder-[#9c8269] focus:outline-none focus:ring-2 focus:ring-[#ea580c]"
                 />
                 <button
                   type="button"
@@ -536,7 +634,7 @@ export const FolderExplorerModal: React.FC<FolderExplorerModalProps> = ({
               <button
                 type="submit"
                 disabled={isUnlocking}
-                className="w-full py-2.5 px-5 rounded-xl bg-[#2c1708] hover:bg-black text-[#fffaf2] font-['Outfit',sans-serif] font-bold text-sm cursor-pointer disabled:opacity-60 transition-colors"
+                className="w-full py-2.5 px-5 rounded-xl bg-gradient-to-r from-[#FF8C00] to-[#ea580c] hover:from-[#f97316] hover:to-[#c2410c] text-white font-['Outfit',sans-serif] font-bold text-sm cursor-pointer disabled:opacity-60 transition-colors"
               >
                 {isUnlocking ? 'Unlocking...' : 'Open Folder'}
               </button>
@@ -572,14 +670,26 @@ export const FolderExplorerModal: React.FC<FolderExplorerModalProps> = ({
               </div>
             )}
 
-            {/* Active Upload Progress Rows */}
+            {/* Active Upload Progress Rows with Retry Button */}
             {uploads.length > 0 && (
               <div className="flex flex-col gap-2">
                 {uploads.map((u) => (
-                  <div key={u.localId} className="rounded-xl bg-white/85 border border-[#a68d6a]/30 px-3 py-2">
-                    <div className="flex justify-between text-xs font-bold text-[#241407] mb-1">
+                  <div key={u.localId} className="rounded-xl bg-white/88 border border-orange-400/35 px-3 py-2">
+                    <div className="flex items-center justify-between gap-2 text-xs font-bold text-[#241407] mb-1">
                       <span className="truncate">{u.name}</span>
-                      <span className="tabular-nums">{u.progress.percent}%</span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {u.progress.status === 'error' && (
+                          <button
+                            type="button"
+                            onClick={() => handleRetryUpload(u)}
+                            className="inline-flex items-center gap-1 py-0.5 px-2 rounded-md bg-orange-100 hover:bg-orange-200 text-[#c2410c] text-[11px] font-bold cursor-pointer"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            Retry
+                          </button>
+                        )}
+                        <span className="tabular-nums">{u.progress.percent}%</span>
+                      </div>
                     </div>
                     <div className="h-1.5 w-full rounded-full bg-[#e6d5b7] overflow-hidden">
                       <div
@@ -588,7 +698,7 @@ export const FolderExplorerModal: React.FC<FolderExplorerModalProps> = ({
                             ? 'bg-rose-600'
                             : u.progress.status === 'done'
                             ? 'bg-emerald-700'
-                            : 'bg-[#2c1708]'
+                            : 'bg-[#ea580c]'
                         }`}
                         style={{ width: `${u.progress.percent}%` }}
                       />
@@ -627,7 +737,7 @@ export const FolderExplorerModal: React.FC<FolderExplorerModalProps> = ({
                   isDragging ? 'border-[#2c1708] bg-white/90' : 'border-[#a68d6a]/55 bg-white/60'
                 }`}
               >
-                <div className="h-12 w-12 rounded-2xl bg-[#2c1708]/10 text-[#2c1708] flex items-center justify-center">
+                <div className="h-12 w-12 rounded-2xl bg-orange-100 text-[#ea580c] flex items-center justify-center">
                   <Upload className="h-6 w-6" />
                 </div>
                 <div>
@@ -635,16 +745,16 @@ export const FolderExplorerModal: React.FC<FolderExplorerModalProps> = ({
                     This folder is empty
                   </h3>
                   <p className="text-xs font-medium text-[#6d5138] mt-1 max-w-sm">
-                    Upload images, videos, audio, PDFs, or documents. Files stay in full original quality.
+                    Drag &amp; drop or upload images, videos, audio, PDFs, or documents in full original quality.
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => uploadInputRef.current?.click()}
-                  className="py-3 px-6 rounded-xl bg-[#2c1708] hover:bg-black text-[#fffaf2] font-['Outfit',sans-serif] font-bold text-sm inline-flex items-center gap-2 cursor-pointer transition-colors shadow-sm"
+                  className="py-3 px-6 rounded-xl bg-gradient-to-r from-[#FF8C00] to-[#ea580c] hover:from-[#f97316] hover:to-[#c2410c] text-white font-['Outfit',sans-serif] font-bold text-sm inline-flex items-center gap-2 cursor-pointer transition-colors shadow-sm"
                 >
                   <Upload className="h-4 w-4" />
-                  Upload
+                  Upload Files
                 </button>
               </div>
             ) : (
@@ -653,13 +763,13 @@ export const FolderExplorerModal: React.FC<FolderExplorerModalProps> = ({
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                   <div className="flex items-center gap-2 flex-1">
                     <div className="relative flex-1 sm:max-w-[240px]">
-                      <Search className="h-3.5 w-3.5 text-[#7d644d] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <Search className="h-3.5 w-3.5 text-[#ea580c] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                       <input
                         type="search"
                         value={fileSearch}
                         onChange={(e) => setFileSearch(e.target.value)}
                         placeholder="Search files..."
-                        className="w-full pl-8 pr-3 py-2 rounded-xl bg-white/85 border border-[#a68d6a]/35 text-xs font-semibold text-[#241407] placeholder-[#9c8269]"
+                        className="w-full pl-8 pr-3 py-2 rounded-xl bg-white/90 border border-orange-400/35 text-xs font-semibold text-[#241407] placeholder-[#9c8269] focus:outline-none focus:ring-2 focus:ring-[#ea580c]"
                       />
                     </div>
                   </div>
@@ -668,7 +778,7 @@ export const FolderExplorerModal: React.FC<FolderExplorerModalProps> = ({
                     <button
                       type="button"
                       onClick={() => uploadInputRef.current?.click()}
-                      className="py-2 px-4 rounded-xl bg-[#2c1708] hover:bg-black text-[#fffaf2] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      className="py-2 px-4 rounded-xl bg-gradient-to-r from-[#FF8C00] to-[#ea580c] hover:from-[#f97316] hover:to-[#c2410c] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
                     >
                       <Upload className="h-3.5 w-3.5" />
                       Upload
@@ -680,7 +790,7 @@ export const FolderExplorerModal: React.FC<FolderExplorerModalProps> = ({
                         setSession(null);
                         setFiles([]);
                       }}
-                      className="py-2 px-3 rounded-xl bg-white border border-[#a68d6a]/35 text-xs font-bold text-[#593e28] hover:text-[#241407] inline-flex items-center gap-1 cursor-pointer"
+                      className="py-2 px-3 rounded-xl bg-white border border-orange-400/35 text-xs font-bold text-[#593e28] hover:text-[#241407] inline-flex items-center gap-1 cursor-pointer"
                     >
                       <LogOut className="h-3.5 w-3.5" />
                       Lock
@@ -696,8 +806,8 @@ export const FolderExplorerModal: React.FC<FolderExplorerModalProps> = ({
                       onClick={() => setSelectedCategory('all')}
                       className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
                         selectedCategory === 'all'
-                          ? 'bg-[#2c1708] text-[#fffaf2]'
-                          : 'bg-white/65 text-[#593e28] hover:bg-white'
+                          ? 'bg-[#ea580c] text-white'
+                          : 'bg-white/70 text-[#593e28] hover:bg-white'
                       }`}
                     >
                       All ({files.length})
@@ -712,8 +822,8 @@ export const FolderExplorerModal: React.FC<FolderExplorerModalProps> = ({
                           onClick={() => setSelectedCategory(catKey)}
                           className={`px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
                             selectedCategory === catKey
-                              ? 'bg-[#2c1708] text-[#fffaf2]'
-                              : 'bg-white/65 text-[#593e28] hover:bg-white'
+                              ? 'bg-[#ea580c] text-white'
+                              : 'bg-white/70 text-[#593e28] hover:bg-white'
                           }`}
                         >
                           <CatIcon className="h-3.5 w-3.5" />
@@ -805,36 +915,32 @@ export const FolderExplorerModal: React.FC<FolderExplorerModalProps> = ({
                                       type="button"
                                       disabled={isBusy}
                                       onClick={() => handleDownloadFile(file)}
-                                      className="py-1.5 px-2.5 rounded-xl bg-[#2c1708] hover:bg-black text-[#fffaf2] text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                                      className="py-1.5 px-2.5 rounded-xl bg-gradient-to-r from-[#FF8C00] to-[#ea580c] hover:from-[#f97316] hover:to-[#c2410c] text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
                                     >
                                       <Download className="h-3.5 w-3.5" />
                                       Download
                                     </button>
-                                    {session.role === 'creator' && (
-                                      <>
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            setRenamingId(file.id);
-                                            setRenameValue(file.name);
-                                          }}
-                                          title="Rename file"
-                                          aria-label={`Rename ${file.name}`}
-                                          className="p-1.5 rounded-xl bg-white hover:bg-[#f7efe1] border border-[#a68d6a]/30 text-[#3a2210] cursor-pointer"
-                                        >
-                                          <Edit3 className="h-3.5 w-3.5" />
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => setConfirmTrashId(file.id)}
-                                          title="Remove file"
-                                          aria-label={`Remove ${file.name}`}
-                                          className="p-1.5 rounded-xl bg-white hover:bg-rose-50 border border-[#a68d6a]/30 text-[#593e28] hover:text-rose-700 cursor-pointer"
-                                        >
-                                          <Trash2 className="h-3.5 w-3.5" />
-                                        </button>
-                                      </>
-                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setRenamingId(file.id);
+                                        setRenameValue(file.name);
+                                      }}
+                                      title="Rename file"
+                                      aria-label={`Rename ${file.name}`}
+                                      className="p-1.5 rounded-xl bg-white hover:bg-orange-50 border border-orange-400/30 text-[#3a2210] cursor-pointer"
+                                    >
+                                      <Edit3 className="h-3.5 w-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmTrashId(file.id)}
+                                      title="Remove file"
+                                      aria-label={`Remove ${file.name}`}
+                                      className="p-1.5 rounded-xl bg-white hover:bg-rose-50 border border-orange-400/30 text-[#593e28] hover:text-rose-700 cursor-pointer"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </button>
                                   </div>
                                 </div>
 
@@ -870,38 +976,36 @@ export const FolderExplorerModal: React.FC<FolderExplorerModalProps> = ({
               </>
             )}
 
-            {/* Discreet Creator Folder Delete Option */}
-            {session.role === 'creator' && (
-              <div className="flex items-center justify-between pt-2 border-t border-[#a68d6a]/20 text-[11px] font-medium text-[#7d644d]">
-                <span>Original lossless quality preserved</span>
-                {!showDeleteFolderConfirm ? (
+            {/* Folder Delete Option (Authorized after password unlock) */}
+            <div className="flex items-center justify-between pt-2 border-t border-orange-500/20 text-[11px] font-medium text-[#7d644d]">
+              <span>Original lossless quality preserved</span>
+              {!showDeleteFolderConfirm ? (
+                <button
+                  type="button"
+                  onClick={() => setShowDeleteFolderConfirm(true)}
+                  className="text-rose-800 hover:underline cursor-pointer font-semibold"
+                >
+                  Delete Folder
+                </button>
+              ) : (
+                <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setShowDeleteFolderConfirm(true)}
-                    className="text-rose-800 hover:underline cursor-pointer font-semibold"
+                    onClick={() => setShowDeleteFolderConfirm(false)}
+                    className="text-[#593e28] font-bold cursor-pointer"
                   >
-                    Delete Folder
+                    Cancel
                   </button>
-                ) : (
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setShowDeleteFolderConfirm(false)}
-                      className="text-[#593e28] font-bold cursor-pointer"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleDeleteFolder}
-                      className="text-rose-700 font-bold underline cursor-pointer"
-                    >
-                      Confirm Delete
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
+                  <button
+                    type="button"
+                    onClick={handleDeleteFolder}
+                    className="text-rose-700 font-bold underline cursor-pointer"
+                  >
+                    Confirm Delete
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         )}
       </motion.div>

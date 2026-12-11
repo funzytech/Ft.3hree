@@ -176,6 +176,59 @@
       },
       "required": ["id", "created_at"]
     },
+    "PublicFolder": {
+      "title": "PublicFolder",
+      "description": "Public searchable index for password-protected cloud folders (never stores passwords, creator PII, or file URLs)",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Unique folder identifier"
+        },
+        "slug": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 96,
+          "pattern": "^[a-zA-Z0-9-]+$",
+          "description": "Permanent URL slug for the folder"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Display name of the folder"
+        },
+        "fileCount": {
+          "type": "number",
+          "description": "Non-negative count of active files in the folder"
+        },
+        "usedBytes": {
+          "type": "number",
+          "description": "Total active storage bytes used by the folder"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server timestamp when folder was indexed"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server timestamp of last metadata update"
+        }
+      },
+      "required": [
+        "id",
+        "slug",
+        "name",
+        "fileCount",
+        "usedBytes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "ReferralRedemption": {
       "title": "ReferralRedemption",
       "description": "Authoritative immutable record of a confirmed referral redemption transaction",
@@ -200,6 +253,10 @@
     "/donation_supporters/{supporterId}": {
       "schema": "DonationSupporter",
       "description": "Public real-time supporter activity feed entries with strict schema, consent, and status enforcement"
+    },
+    "/public_folders/{folderId}": {
+      "schema": "PublicFolder",
+      "description": "Public searchable cloud folder directory index (no passwords, PII, or file URLs)"
     },
     "/referrals/{referralId}": {
       "schema": "Referral",

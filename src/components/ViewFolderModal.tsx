@@ -69,17 +69,17 @@ export const ViewFolderModal: React.FC<ViewFolderModalProps> = ({
         <div className="glass-glow-rim" aria-hidden="true" />
 
         {/* Header */}
-        <div className="flex items-start justify-between gap-3 border-b border-[#a68d6a]/25 pb-3">
+        <div className="flex items-start justify-between gap-3 border-b border-orange-500/20 pb-3">
           <div className="flex items-center gap-2.5">
-            <div className="h-9 w-9 rounded-xl bg-[#2c1708] text-[#fffaf2] flex items-center justify-center shrink-0">
+            <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-[#FF8C00] to-[#ea580c] text-white flex items-center justify-center shrink-0 shadow-sm">
               <FolderOpen className="h-4 w-4" />
             </div>
             <div>
               <h2 className="font-['Outfit',sans-serif] font-extrabold text-base sm:text-lg text-[#241407] leading-tight">
-                View your folder
+                View Your Folders
               </h2>
               <p className="text-xs font-medium text-[#6d5138]">
-                Type your folder name to find matching folders
+                Smart search by folder name or spelling
               </p>
             </div>
           </div>
@@ -87,7 +87,7 @@ export const ViewFolderModal: React.FC<ViewFolderModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="h-9 w-9 rounded-full bg-white/75 hover:bg-white text-[#3a2210] border border-white/85 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+            className="h-9 w-9 rounded-full bg-white/80 hover:bg-white text-[#3a2210] border border-orange-400/30 flex items-center justify-center transition-colors cursor-pointer shrink-0"
           >
             <X className="h-4 w-4" />
           </button>
@@ -95,24 +95,24 @@ export const ViewFolderModal: React.FC<ViewFolderModalProps> = ({
 
         {/* Smart Folder Name Search Box */}
         <div className="relative">
-          <Search className="h-4 w-4 text-[#7d644d] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <Search className="h-4 w-4 text-[#ea580c] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="search"
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Enter your folder name (e.g. Funzy Tech, ft.3)..."
-            aria-label="Enter your folder name"
-            className="w-full pl-10 pr-4 py-3 rounded-xl bg-white/90 border border-[#a68d6a]/35 text-sm font-medium text-[#241407] placeholder-[#9c8269] focus:outline-none focus:ring-2 focus:ring-[#593e28]"
+            placeholder="Search folder name (e.g. Shib Kumar, Shiv Kumar)..."
+            aria-label="Search folder name"
+            className="w-full pl-10 pr-4 py-3 rounded-xl bg-white/95 border border-orange-500/30 text-sm font-medium text-[#241407] placeholder-[#9c8269] focus:outline-none focus:ring-2 focus:ring-[#ea580c]"
           />
         </div>
 
         {/* Helper Hint Before Typing */}
         {!query.trim() && (
-          <div className="rounded-2xl bg-white/55 border border-white/80 p-4 flex items-center gap-3 text-xs font-medium text-[#593e28]">
-            <Sparkles className="h-4 w-4 text-[#593e28] shrink-0" />
+          <div className="rounded-2xl bg-orange-50/75 border border-orange-300/45 p-4 flex items-center gap-3 text-xs font-medium text-[#593e28]">
+            <Sparkles className="h-4 w-4 text-[#ea580c] shrink-0" />
             <span>
-              Smart search finds exact and similar folder names automatically, even with small spelling differences.
+              Smart search matches exact, spaced, phonetic, and close-spelling folder names automatically.
             </span>
           </div>
         )}
@@ -131,11 +131,11 @@ export const ViewFolderModal: React.FC<ViewFolderModalProps> = ({
 
         {/* Empty Results */}
         {!isSearching && !error && hasSearched && results.length === 0 && (
-          <div className="rounded-2xl bg-white/60 border border-white/80 p-5 text-center flex flex-col items-center gap-1.5">
-            <FolderLock className="h-6 w-6 text-[#6d5138]" />
+          <div className="rounded-2xl bg-white/75 border border-orange-400/25 p-5 text-center flex flex-col items-center gap-1.5">
+            <FolderLock className="h-6 w-6 text-[#ea580c]" />
             <p className="text-sm font-bold text-[#241407]">No matching folder found</p>
             <p className="text-xs font-medium text-[#6d5138]">
-              Check the folder name or try another word from it.
+              Try checking spelling or enter another part of the folder name.
             </p>
           </div>
         )}
@@ -148,11 +148,11 @@ export const ViewFolderModal: React.FC<ViewFolderModalProps> = ({
                 key={folder.id}
                 type="button"
                 onClick={() => onSelectFolder(folder)}
-                className="w-full rounded-2xl bg-white/82 hover:bg-white border border-white/95 p-3.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer shadow-2xs"
+                className="w-full rounded-2xl bg-white/88 hover:bg-white border border-orange-400/25 hover:border-orange-500/55 p-3.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer shadow-2xs"
               >
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
-                    <FolderLock className="h-4 w-4 text-[#3a2210] shrink-0" />
+                    <FolderLock className="h-4 w-4 text-[#ea580c] shrink-0" />
                     <span className="font-['Outfit',sans-serif] font-extrabold text-sm text-[#241407] truncate">
                       {folder.name}
                     </span>
@@ -161,7 +161,7 @@ export const ViewFolderModal: React.FC<ViewFolderModalProps> = ({
                     {folder.fileCount} {folder.fileCount === 1 ? 'file' : 'files'} · {formatBytes(folder.usedBytes)} · {formatShortDate(folder.createdAt)}
                   </p>
                 </div>
-                <span className="py-1.5 px-3 rounded-xl bg-[#2c1708] text-[#fffaf2] text-xs font-bold shrink-0">
+                <span className="py-1.5 px-3 rounded-xl bg-gradient-to-r from-[#FF8C00] to-[#ea580c] text-white text-xs font-bold shrink-0">
                   Open
                 </span>
               </button>

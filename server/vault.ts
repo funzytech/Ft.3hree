@@ -152,44 +152,86 @@ try {
   // Ignore if already migrated
 }
 
+const RESERVED_ROUTE_SLUGS = new Set([
+  'new-folder',
+  'view-folder',
+  'pay',
+  'donate',
+  'admin',
+  'api',
+  'assets',
+  'ft-3',
+  'vault',
+  'folder',
+  'thanks',
+  'index',
+  '404',
+]);
+
 export function slugifyFolderName(rawName: string): string {
   const cleaned = String(rawName || '')
-    .toLowerCase()
     .trim()
-    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/[^a-zA-Z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 60);
-  return cleaned || 'folder';
+  return cleaned || 'Folder';
+}
+
+function randomSlugSuffix(length = 4): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = crypto.randomBytes(length);
+  let out = '';
+  for (let i = 0; i < length; i++) {
+    out += alphabet[bytes[i] % alphabet.length];
+  }
+  return out;
 }
 
 export function generateUniqueFolderSlug(name: string): string {
   const base = slugifyFolderName(name);
-  let candidate = base;
-  let counter = 2;
-  while (db.prepare('SELECT id FROM folders WHERE slug = ?').get(candidate)) {
-    candidate = `${base}-${counter}`;
-    counter++;
+  let candidate = RESERVED_ROUTE_SLUGS.has(base.toLowerCase())
+    ? `${base}-${randomSlugSuffix(4)}`
+    : base;
+
+  let guard = 0;
+  while (
+    RESERVED_ROUTE_SLUGS.has(candidate.toLowerCase()) ||
+    db.prepare('SELECT id FROM folders WHERE LOWER(slug) = LOWER(?)').get(candidate)
+  ) {
+    candidate = `${base.slice(0, 52)}-${randomSlugSuffix(4)}`;
+    guard++;
+    if (guard > 20) {
+      candidate = `${base.slice(0, 44)}-${Date.now().toString(36).toUpperCase()}`;
+      break;
+    }
   }
   return candidate;
 }
 
-function levenshteinDistance(a: string, b: string): number {
+/**
+ * Optimal String Alignment / Damerau-Levenshtein distance:
+ * handles missing chars, extra chars, substitutions, and adjacent transpositions.
+ */
+function damerauLevenshteinDistance(a: string, b: string): number {
   const m = a.length;
   const n = b.length;
   if (m === 0) return n;
   if (n === 0) return m;
-  const dp: number[] = Array.from({ length: n + 1 }, (_, i) => i);
+  const dp: number[][] = Array.from({ length: m + 1 }, () => Array(n + 1).fill(0));
+  for (let i = 0; i <= m; i++) dp[i][0] = i;
+  for (let j = 0; j <= n; j++) dp[0][j] = j;
+
   for (let i = 1; i <= m; i++) {
-    let prev = dp[0];
-    dp[0] = i;
     for (let j = 1; j <= n; j++) {
-      const temp = dp[j];
       const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + cost);
-      prev = temp;
+      let val = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        val = Math.min(val, dp[i - 2][j - 2] + 1);
+      }
+      dp[i][j] = val;
     }
   }
-  return dp[n];
+  return dp[m][n];
 }
 
 function bigramDiceSimilarity(a: string, b: string): number {
@@ -214,48 +256,121 @@ function bigramDiceSimilarity(a: string, b: string): number {
 }
 
 /**
- * Multi-signal fuzzy similarity score (0..100) matching exact, prefix, substring,
- * normalized alphanumeric ("ft3" <-> "ft.3"), word overlap, bigrams, and typo distance.
+ * Phonetic key normalizer supporting both English & South Asian/Hindi transliterations
+ * (e.g. SHIB <-> SHIV <-> SIB <-> CIB, KUMR <-> KUMAR, PH <-> F).
+ */
+export function toPhoneticKey(raw: string): string {
+  let s = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '')
+    .replace(/ph/g, 'f')
+    .replace(/sh/g, 's')
+    .replace(/ch/g, 'c')
+    .replace(/th/g, 't')
+    .replace(/dh/g, 'd')
+    .replace(/bh/g, 'b')
+    .replace(/gh/g, 'g')
+    .replace(/kh/g, 'k')
+    .replace(/[vw]/g, 'b')
+    .replace(/[cq]/g, 'k')
+    .replace(/ce/g, 'se')
+    .replace(/ci/g, 'si')
+    .replace(/cy/g, 'sy')
+    .replace(/^c/g, 's')
+    .replace(/z/g, 's')
+    .replace(/j/g, 'g')
+    .replace(/(.)\1+/g, '$1');
+
+  // Keep leading char, normalize vowel clusters while preserving skeleton
+  if (s.length <= 2) return s;
+  const head = s[0];
+  const tail = s
+    .slice(1)
+    .replace(/[aeiouy]+/g, 'a')
+    .replace(/a$/g, '');
+  return (head + tail).replace(/a/g, '');
+}
+
+/**
+ * Multi-signal fuzzy + phonetic similarity score (0..100).
+ * Tolerates case, spacing ("SHIBKUMAR"), typos ("KUMR"), and phonetic variants ("SHIV", "SIB", "CIB").
  */
 export function scoreFolderSimilarity(query: string, folderName: string, folderSlug?: string | null): number {
-  const qRaw = query.trim().toLowerCase();
-  const nRaw = folderName.trim().toLowerCase();
-  const sRaw = (folderSlug || '').trim().toLowerCase();
-  if (!qRaw || !nRaw) return 0;
+  const qNorm = query.trim().replace(/\s+/g, ' ').toLowerCase();
+  const nNorm = folderName.trim().replace(/\s+/g, ' ').toLowerCase();
+  const sNorm = (folderSlug || '').trim().toLowerCase();
+  if (!qNorm || !nNorm) return 0;
 
-  const qAlpha = qRaw.replace(/[^a-z0-9]/g, '');
-  const nAlpha = nRaw.replace(/[^a-z0-9]/g, '');
-  const sAlpha = sRaw.replace(/[^a-z0-9]/g, '');
+  const qAlpha = qNorm.replace(/[^a-z0-9]/g, '');
+  const nAlpha = nNorm.replace(/[^a-z0-9]/g, '');
+  const sAlpha = sNorm.replace(/[^a-z0-9]/g, '');
 
-  if (qRaw === nRaw || (sRaw && qRaw === sRaw) || (qAlpha && qAlpha === nAlpha)) return 100;
-  if (nRaw.startsWith(qRaw) || (sRaw && sRaw.startsWith(qRaw)) || (qAlpha && nAlpha.startsWith(qAlpha))) return 92;
-  if (nRaw.includes(qRaw) || (sRaw && sRaw.includes(qRaw)) || (qAlpha && qAlpha.length >= 2 && nAlpha.includes(qAlpha))) return 84;
-  if (qRaw.includes(nRaw) && nRaw.length >= 2) return 76;
+  if (qNorm === nNorm || (sNorm && qNorm === sNorm)) return 100;
+  if (qAlpha && qAlpha === nAlpha) return 98;
+  if (nNorm.startsWith(qNorm) || (sNorm && sNorm.startsWith(qNorm)) || (qAlpha && nAlpha.startsWith(qAlpha))) return 92;
+  if (nNorm.includes(qNorm) || (sNorm && sNorm.includes(qNorm)) || (qAlpha && qAlpha.length >= 2 && nAlpha.includes(qAlpha))) return 86;
+  if (qNorm.includes(nNorm) && nNorm.length >= 2) return 78;
 
-  // Token overlap + per-token typo matching
-  const qTokens = qRaw.split(/[\s._-]+/).filter(Boolean);
-  const nTokens = nRaw.split(/[\s._-]+/).filter(Boolean);
-  let tokenBest = 0;
-  for (const qt of qTokens) {
-    for (const nt of nTokens) {
-      if (qt === nt) tokenBest = Math.max(tokenBest, 80);
-      else if (nt.startsWith(qt) || nt.includes(qt)) tokenBest = Math.max(tokenBest, 70);
-      else {
-        const dist = levenshteinDistance(qt, nt);
-        const maxLen = Math.max(qt.length, nt.length);
-        const sim = maxLen > 0 ? 1 - dist / maxLen : 0;
-        if (sim >= 0.45) tokenBest = Math.max(tokenBest, Math.round(sim * 74));
+  // Phonetic whole-string similarity
+  const qPhon = toPhoneticKey(qAlpha || qNorm);
+  const nPhon = toPhoneticKey(nAlpha || nNorm);
+  let phoneticFullScore = 0;
+  if (qPhon && nPhon) {
+    if (qPhon === nPhon) {
+      phoneticFullScore = 94;
+    } else {
+      const pDist = damerauLevenshteinDistance(qPhon, nPhon);
+      const pMax = Math.max(qPhon.length, nPhon.length);
+      const pSim = pMax > 0 ? 1 - pDist / pMax : 0;
+      if (pSim >= 0.55) {
+        phoneticFullScore = Math.round(pSim * 88);
       }
     }
   }
 
-  const fullDist = levenshteinDistance(qAlpha || qRaw, nAlpha || nRaw);
-  const fullMax = Math.max((qAlpha || qRaw).length, (nAlpha || nRaw).length);
-  const editScore = fullMax > 0 ? Math.round((1 - fullDist / fullMax) * 78) : 0;
-  const diceScore = Math.round(bigramDiceSimilarity(qAlpha || qRaw, nAlpha || nRaw) * 78);
-  const slugDice = sAlpha ? Math.round(bigramDiceSimilarity(qAlpha || qRaw, sAlpha) * 74) : 0;
+  // Per-token fuzzy + phonetic scoring
+  const qTokens = qNorm.split(/[\s._-]+/).filter(Boolean);
+  const nTokens = nNorm.split(/[\s._-]+/).filter(Boolean);
+  let tokenSum = 0;
+  let tokenBest = 0;
+  for (const qt of qTokens) {
+    const qtPhon = toPhoneticKey(qt);
+    let bestForQt = 0;
+    for (const nt of nTokens) {
+      const ntPhon = toPhoneticKey(nt);
+      if (qt === nt) bestForQt = Math.max(bestForQt, 95);
+      else if (qtPhon && ntPhon && qtPhon === ntPhon) bestForQt = Math.max(bestForQt, 88);
+      else if (nt.startsWith(qt) || nt.includes(qt)) bestForQt = Math.max(bestForQt, 78);
+      else {
+        const dist = damerauLevenshteinDistance(qt, nt);
+        const maxLen = Math.max(qt.length, nt.length);
+        const sim = maxLen > 0 ? 1 - dist / maxLen : 0;
+        const pDist = qtPhon && ntPhon ? damerauLevenshteinDistance(qtPhon, ntPhon) : 99;
+        const pMax = Math.max(qtPhon.length, ntPhon.length);
+        const pSim = pMax > 0 ? 1 - pDist / pMax : 0;
+        const comb = Math.max(sim, pSim * 0.96);
+        if (comb >= 0.45) bestForQt = Math.max(bestForQt, Math.round(comb * 82));
+      }
+    }
+    tokenSum += bestForQt;
+    tokenBest = Math.max(tokenBest, bestForQt);
+  }
+  const tokenAvgScore = qTokens.length > 0 ? Math.round(tokenSum / qTokens.length) : 0;
 
-  return Math.max(tokenBest, editScore, diceScore, slugDice);
+  const fullDist = damerauLevenshteinDistance(qAlpha || qNorm, nAlpha || nNorm);
+  const fullMax = Math.max((qAlpha || qNorm).length, (nAlpha || nNorm).length);
+  const editScore = fullMax > 0 ? Math.round((1 - fullDist / fullMax) * 84) : 0;
+  const diceScore = Math.round(bigramDiceSimilarity(qAlpha || qNorm, nAlpha || nNorm) * 80);
+  const slugDice = sAlpha ? Math.round(bigramDiceSimilarity(qAlpha || qNorm, sAlpha) * 76) : 0;
+
+  return Math.max(
+    phoneticFullScore,
+    tokenAvgScore,
+    Math.round(tokenBest * 0.85),
+    editScore,
+    diceScore,
+    slugDice
+  );
 }
 
 // Safe path confinement helper
@@ -369,20 +484,56 @@ export function cleanupStaleIncompleteUploads(): number {
 
 // Trigger startup backup and hourly maintenance
 runVaultBackup().catch((err) => logSystemError('startup_backup', err));
-setInterval(() => {
+const maintenanceTimer = setInterval(() => {
   cleanupStaleIncompleteUploads();
   runVaultBackup().catch((err) => logSystemError('scheduled_backup', err));
 }, 60 * 60 * 1000);
+maintenanceTimer.unref?.();
 
 // ============================================================================
-// Server-Side Password Hashing & Short-Lived Signed Tokens
+// Server-Side Password Hashing (scrypt + per-password random salt) & Tokens
 // ============================================================================
+const SCRYPT_N = 16384;
+const SCRYPT_R = 8;
+const SCRYPT_P = 1;
+const SCRYPT_KEYLEN = 64;
+
 export async function hashSecret(plain: string): Promise<string> {
-  return bcrypt.hash(plain, BCRYPT_ROUNDS);
+  const salt = crypto.randomBytes(16);
+  const derived = await new Promise<Buffer>((resolve, reject) => {
+    crypto.scrypt(
+      plain,
+      salt,
+      SCRYPT_KEYLEN,
+      { N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P },
+      (err, key) => (err ? reject(err) : resolve(key))
+    );
+  });
+  return `scrypt$${SCRYPT_N}$${SCRYPT_R}$${SCRYPT_P}$${salt.toString('base64url')}$${derived.toString('base64url')}`;
 }
 
-export async function verifySecret(plain: string, hash: string): Promise<boolean> {
-  return bcrypt.compare(plain, hash);
+export async function verifySecret(plain: string, storedHash: string): Promise<boolean> {
+  if (!plain || !storedHash) return false;
+  if (storedHash.startsWith('scrypt$')) {
+    const parts = storedHash.split('$');
+    if (parts.length !== 6) return false;
+    const n = Number(parts[1]);
+    const r = Number(parts[2]);
+    const p = Number(parts[3]);
+    const salt = Buffer.from(parts[4], 'base64url');
+    const expected = Buffer.from(parts[5], 'base64url');
+    if (!Number.isFinite(n) || !Number.isFinite(r) || !Number.isFinite(p) || expected.length === 0) {
+      return false;
+    }
+    const derived = await new Promise<Buffer>((resolve, reject) => {
+      crypto.scrypt(plain, salt, expected.length, { N: n, r, p }, (err, key) =>
+        err ? reject(err) : resolve(key)
+      );
+    });
+    return derived.length === expected.length && crypto.timingSafeEqual(derived, expected);
+  }
+  // Backward compatibility with legacy bcrypt hashes
+  return bcrypt.compare(plain, storedHash);
 }
 
 export function evaluatePasswordStrength(pw: string): { valid: boolean; reason?: string } {
