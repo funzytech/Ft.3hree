@@ -24,7 +24,7 @@ function normalizePublicUrl(rawUrl) {
   return trimmed.endsWith('/') ? trimmed : `${trimmed}/`;
 }
 
-function applyRouteCanonicalTags(html, routeUrl) {
+function applyRouteCanonicalTags(html, routeUrl, imageUrl) {
   return html
     .replace(
       /<meta\s+property="og:url"\s+content="[^"]*"\s*\/?>/i,
@@ -33,6 +33,18 @@ function applyRouteCanonicalTags(html, routeUrl) {
     .replace(
       /<link\s+rel="canonical"\s+href="[^"]*"\s*\/?>/i,
       `<link rel="canonical" href="${routeUrl}" />`
+    )
+    .replace(
+      /<meta\s+property="og:image"\s+content="[^"]*"\s*\/?>/i,
+      `<meta property="og:image" content="${imageUrl}" />`
+    )
+    .replace(
+      /<meta\s+property="og:image:secure_url"\s+content="[^"]*"\s*\/?>/i,
+      `<meta property="og:image:secure_url" content="${imageUrl}" />`
+    )
+    .replace(
+      /<meta\s+name="twitter:image"\s+content="[^"]*"\s*\/?>/i,
+      `<meta name="twitter:image" content="${imageUrl}" />`
     );
 }
 
@@ -61,11 +73,13 @@ async function runPostBuild() {
   }
 
   const sitePublicUrl = normalizePublicUrl(process.env.SITE_PUBLIC_URL || '') || DEFAULT_PUBLIC_URL;
+  const previewImageUrl = `${sitePublicUrl}assets/aistudio/og_profile_preview.jpg`;
   indexHtmlContent = indexHtmlContent.replaceAll(DEFAULT_PUBLIC_URL, sitePublicUrl);
   indexHtmlContent = indexHtmlContent.replace(
     /<meta\s+name="app-public-url"\s+content="[^"]*"\s*\/?>/i,
     `<meta name="app-public-url" content="${sitePublicUrl}" />`
   );
+  indexHtmlContent = applyRouteCanonicalTags(indexHtmlContent, sitePublicUrl, previewImageUrl);
 
   fs.writeFileSync(indexHtmlPath, indexHtmlContent);
 
@@ -75,10 +89,10 @@ async function runPostBuild() {
   // 2. Write dist/404.html as a direct SPA copy of dist/index.html so dynamic /<username> routes work without white screens
   fs.writeFileSync(path.join(distDir, '404.html'), indexHtmlContent);
 
-  // 3. Generate static route entry points inside dist/ with route-specific canonical & og:url SEO tags
+  // 3. Generate static route entry points inside dist/ with route-specific canonical, og:url, and og:image SEO tags
   for (const route of STATIC_SPA_ROUTES) {
     const routeUrl = `${sitePublicUrl}${route}`;
-    const routeHtml = applyRouteCanonicalTags(indexHtmlContent, routeUrl);
+    const routeHtml = applyRouteCanonicalTags(indexHtmlContent, routeUrl, previewImageUrl);
     const distRouteDir = path.join(distDir, route);
     fs.mkdirSync(distRouteDir, { recursive: true });
     fs.writeFileSync(path.join(distRouteDir, 'index.html'), routeHtml);

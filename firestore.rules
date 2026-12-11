@@ -157,6 +157,53 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    // Validation Blueprint: FolderVault (synchronized verbatim with firebase-blueprint.json)
+    function isValidFolderVault(data, folderId) {
+      return data.keys().hasAll([
+          'id',
+          'slug',
+          'name',
+          'passwordHash',
+          'quotaBytes',
+          'isSuspended',
+          'createdAt',
+          'updatedAt',
+          'passwordLockedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'slug',
+          'name',
+          'passwordHash',
+          'quotaBytes',
+          'isSuspended',
+          'createdAt',
+          'updatedAt',
+          'passwordLockedAt'
+        ])
+        && data.id is string
+        && data.id == folderId
+        && isValidId(data.id)
+        && data.slug is string
+        && data.slug.size() >= 2
+        && data.slug.size() <= 96
+        && data.slug.matches('^[a-zA-Z0-9-]+$')
+        && data.name is string
+        && data.name.size() >= 2
+        && data.name.size() <= 80
+        && data.passwordHash is string
+        && data.passwordHash.size() >= 20
+        && data.passwordHash.size() <= 120
+        && data.passwordHash.matches('^\\$2[aby]\\$\\d{2}\\$[./A-Za-z0-9]{53}$')
+        && data.quotaBytes is number
+        && data.quotaBytes > 0
+        && data.quotaBytes <= 1099511627776
+        && data.isSuspended is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.passwordLockedAt is timestamp;
+    }
+
     // Admin registry: strictly read-only for the admin themselves, never client-writable
     match /admins/{adminId} {
       allow get: if isValidId(adminId) && isOwner(adminId);
@@ -221,8 +268,8 @@ service cloud.firestore {
 
     // Public Searchable Cloud Folder Index (strictly no passwords, creator PII, or file contents)
     match /public_folders/{folderId} {
-      allow get: if isValidId(folderId) && existing().slug is string;
-      allow list: if existing().slug is string || isAdminEmail();
+      allow get: if isValidId(folderId) && (existing().fileCount >= 0 || isAdmin());
+      allow list: if existing().fileCount >= 0 || isAdminEmail();
       allow create: if isValidId(folderId)
         && isValidPublicFolder(incoming(), folderId)
         && incoming().fileCount == 0
@@ -232,6 +279,25 @@ service cloud.firestore {
       allow update: if isValidId(folderId)
         && isAdmin()
         && isValidPublicFolder(incoming(), folderId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(folderId) && isAdmin();
+    }
+
+    // Durable Cloud Folder Vault Lock Records (never listable publicly; password hashes immutable by non-admins)
+    match /folder_vaults/{folderId} {
+      allow get: if isValidId(folderId) && (existing().isSuspended == false || isAdmin());
+      allow list: if isAdminEmail();
+      allow create: if isValidId(folderId)
+        && isValidFolderVault(incoming(), folderId)
+        && incoming().isSuspended == false
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().passwordLockedAt == request.time;
+      allow update: if isValidId(folderId)
+        && isAdmin()
+        && isValidFolderVault(incoming(), folderId)
         && incoming().id == existing().id
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time;

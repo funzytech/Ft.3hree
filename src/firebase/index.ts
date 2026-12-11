@@ -4,16 +4,17 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocFromServer,
   getDocs,
   getFirestore,
   limit,
-  orderBy,
   query,
   serverTimestamp,
   setDoc,
   Timestamp,
   updateDoc,
+  where,
 } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -28,6 +29,7 @@ export const storage = getStorage(app);
 // Synchronized verbatim with firebase-blueprint.json
 export const DONATION_SUPPORTERS_COLLECTION = 'donation_supporters';
 export const PUBLIC_FOLDERS_COLLECTION = 'public_folders';
+export const FOLDER_VAULTS_COLLECTION = 'folder_vaults';
 export const ADMIN_FIREBASE_EMAIL = 'funzytechx@gmail.com';
 export const DONOR_NAME_MAX_LENGTH = 60;
 export const DONOR_AVATAR_MAX_LENGTH = 60000;
@@ -130,11 +132,24 @@ export interface PublicFolderFirestoreRecord {
   createdAt: string;
 }
 
-export async function syncPublicFolderToFirestore(input: {
+export interface FolderVaultFirestoreRecord {
   id: string;
   slug: string;
   name: string;
-}): Promise<void> {
+  passwordHash: string;
+  quotaBytes: number;
+  isSuspended: boolean;
+  createdAt: string;
+}
+
+export async function syncPublicFolderToFirestore(
+  input: {
+    id: string;
+    slug: string;
+    name: string;
+  },
+  throwOnError = false
+): Promise<void> {
   const path = `${PUBLIC_FOLDERS_COLLECTION}/${input.id}`;
   try {
     await ensureFirebaseAnonymousSession();
@@ -148,6 +163,9 @@ export async function syncPublicFolderToFirestore(input: {
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
+    if (throwOnError) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
     try {
       handleFirestoreError(error, OperationType.CREATE, path);
     } catch {
@@ -156,10 +174,48 @@ export async function syncPublicFolderToFirestore(input: {
   }
 }
 
+export async function syncFolderVaultToFirestore(
+  input: {
+    id: string;
+    slug: string;
+    name: string;
+    passwordHash: string;
+    quotaBytes: number;
+  },
+  throwOnError = false
+): Promise<void> {
+  const path = `${FOLDER_VAULTS_COLLECTION}/${input.id}`;
+  try {
+    await ensureFirebaseAnonymousSession();
+    await setDoc(doc(db, FOLDER_VAULTS_COLLECTION, input.id), {
+      id: input.id,
+      slug: input.slug,
+      name: input.name,
+      passwordHash: input.passwordHash,
+      quotaBytes: input.quotaBytes,
+      isSuspended: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      passwordLockedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    if (throwOnError) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+    try {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    } catch {
+      // Non-blocking secondary vault sync
+    }
+  }
+}
+
 export async function adminSyncPublicFolderUpdateToFirestore(input: {
   id: string;
   slug: string;
   name: string;
+  passwordHash?: string;
+  isSuspended?: boolean;
 }): Promise<void> {
   if (!isFirebaseAdminSignedIn()) return;
   try {
@@ -171,6 +227,38 @@ export async function adminSyncPublicFolderUpdateToFirestore(input: {
   } catch {
     // Ignore if doc doesn't exist in Firestore
   }
+  try {
+    const patch: Record<string, unknown> = {
+      slug: input.slug,
+      name: input.name,
+      updatedAt: serverTimestamp(),
+    };
+    if (typeof input.passwordHash === 'string' && input.passwordHash.startsWith('$2')) {
+      patch.passwordHash = input.passwordHash;
+      patch.passwordLockedAt = serverTimestamp();
+    }
+    if (typeof input.isSuspended === 'boolean') {
+      patch.isSuspended = input.isSuspended;
+    }
+    await updateDoc(doc(db, FOLDER_VAULTS_COLLECTION, input.id), patch);
+  } catch {
+    // Ignore if doc doesn't exist in folder_vaults
+  }
+}
+
+export async function adminSyncFolderSuspendToFirestore(
+  folderId: string,
+  isSuspended: boolean
+): Promise<void> {
+  if (!isFirebaseAdminSignedIn()) return;
+  try {
+    await updateDoc(doc(db, FOLDER_VAULTS_COLLECTION, folderId), {
+      isSuspended,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Ignore if doc doesn't exist in folder_vaults
+  }
 }
 
 export async function adminDeletePublicFolderFromFirestore(folderId: string): Promise<void> {
@@ -180,13 +268,18 @@ export async function adminDeletePublicFolderFromFirestore(folderId: string): Pr
   } catch {
     // Ignore if doc doesn't exist in Firestore
   }
+  try {
+    await deleteDoc(doc(db, FOLDER_VAULTS_COLLECTION, folderId));
+  } catch {
+    // Ignore if doc doesn't exist in folder_vaults
+  }
 }
 
 export async function fetchPublicFoldersFromFirestore(): Promise<PublicFolderFirestoreRecord[]> {
   try {
     const q = query(
       collection(db, PUBLIC_FOLDERS_COLLECTION),
-      orderBy('createdAt', 'desc'),
+      where('fileCount', '>=', 0),
       limit(250)
     );
     const snap = await getDocs(q);
@@ -209,7 +302,8 @@ export async function fetchPublicFoldersFromFirestore(): Promise<PublicFolderFir
           createdAt: createdAtIso,
         };
       })
-      .filter((item) => item.name.length >= 2 && item.slug.length >= 2);
+      .filter((item) => item.name.length >= 2 && item.slug.length >= 2)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, PUBLIC_FOLDERS_COLLECTION);
   }
@@ -221,6 +315,26 @@ export async function fetchPublicFolderBySlugOrIdFromFirestore(
   const target = slugOrId.trim().toLowerCase();
   if (!target) return null;
   try {
+    if (/^fld_[a-zA-Z0-9]{8,24}$/.test(slugOrId.trim())) {
+      const snap = await getDoc(doc(db, PUBLIC_FOLDERS_COLLECTION, slugOrId.trim()));
+      if (snap.exists()) {
+        const data = snap.data();
+        const createdAtRaw = data.createdAt;
+        return {
+          id: typeof data.id === 'string' ? data.id : snap.id,
+          slug: typeof data.slug === 'string' ? data.slug : snap.id,
+          name: typeof data.name === 'string' ? data.name : '',
+          fileCount: typeof data.fileCount === 'number' ? data.fileCount : 0,
+          usedBytes: typeof data.usedBytes === 'number' ? data.usedBytes : 0,
+          createdAt:
+            createdAtRaw instanceof Timestamp
+              ? createdAtRaw.toDate().toISOString()
+              : typeof createdAtRaw === 'string'
+              ? createdAtRaw
+              : new Date().toISOString(),
+        };
+      }
+    }
     const all = await fetchPublicFoldersFromFirestore();
     return (
       all.find(
@@ -229,6 +343,43 @@ export async function fetchPublicFolderBySlugOrIdFromFirestore(
     );
   } catch {
     return null;
+  }
+}
+
+export async function fetchFolderVaultFromFirestore(
+  slugOrId: string
+): Promise<FolderVaultFirestoreRecord | null> {
+  const trimmed = slugOrId.trim();
+  if (!trimmed) return null;
+  let folderId = /^fld_[a-zA-Z0-9]{8,24}$/.test(trimmed) ? trimmed : '';
+  if (!folderId) {
+    const publicMatch = await fetchPublicFolderBySlugOrIdFromFirestore(trimmed);
+    if (!publicMatch) return null;
+    folderId = publicMatch.id;
+  }
+  const path = `${FOLDER_VAULTS_COLLECTION}/${folderId}`;
+  try {
+    const snap = await getDoc(doc(db, FOLDER_VAULTS_COLLECTION, folderId));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    const createdAtRaw = data.createdAt;
+    const createdAtIso =
+      createdAtRaw instanceof Timestamp
+        ? createdAtRaw.toDate().toISOString()
+        : typeof createdAtRaw === 'string'
+        ? createdAtRaw
+        : new Date().toISOString();
+    return {
+      id: typeof data.id === 'string' ? data.id : snap.id,
+      slug: typeof data.slug === 'string' ? data.slug : snap.id,
+      name: typeof data.name === 'string' ? data.name : '',
+      passwordHash: typeof data.passwordHash === 'string' ? data.passwordHash : '',
+      quotaBytes: typeof data.quotaBytes === 'number' ? data.quotaBytes : 100 * 1024 * 1024 * 1024,
+      isSuspended: Boolean(data.isSuspended),
+      createdAt: createdAtIso,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
   }
 }
 

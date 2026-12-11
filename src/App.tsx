@@ -185,10 +185,18 @@ function syncDocumentSeoUrl(route: string): void {
   document.title = SEO_SITE_TITLE;
   const originBase = getProductionSiteOrigin();
   const routeUrl = route === '/' ? `${originBase}/` : `${originBase}${route}`;
+  const previewImageUrl = `${originBase}/assets/aistudio/og_profile_preview.jpg`;
+
   const ogUrl = document.querySelector('meta[property="og:url"]');
   if (ogUrl) ogUrl.setAttribute('content', routeUrl);
   const canonical = document.querySelector('link[rel="canonical"]');
   if (canonical) canonical.setAttribute('href', routeUrl);
+  const ogImage = document.querySelector('meta[property="og:image"]');
+  if (ogImage) ogImage.setAttribute('content', previewImageUrl);
+  const ogImageSecure = document.querySelector('meta[property="og:image:secure_url"]');
+  if (ogImageSecure) ogImageSecure.setAttribute('content', previewImageUrl);
+  const twitterImage = document.querySelector('meta[name="twitter:image"]');
+  if (twitterImage) twitterImage.setAttribute('content', previewImageUrl);
 }
 
 function syncBrowserUrl(route: string, replace = false): void {
@@ -356,6 +364,8 @@ export default function App() {
       syncBrowserUrl('/new-folder', true);
     } else if (initial.route === '/view-folder') {
       syncBrowserUrl('/view-folder', true);
+    } else {
+      syncDocumentSeoUrl(initial.route || '/');
     }
 
     const onPopState = () => applyRouteState();

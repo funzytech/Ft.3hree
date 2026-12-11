@@ -8,6 +8,7 @@ import {
   EyeOff,
   FolderCheck,
   FolderPlus,
+  RefreshCw,
   ShieldCheck,
   Sparkles,
   X,
@@ -57,15 +58,6 @@ export const CreateFolderWizard: React.FC<CreateFolderWizardProps> = ({
 
   const strength = checkPasswordStrength(password);
 
-  const ensureInitialPasswordGenerated = (targetName: string) => {
-    if (hasGeneratedPassword) return;
-    const generated = generateMemorableFolderPassword(targetName);
-    setPassword(generated);
-    setHasGeneratedPassword(true);
-    setShowPassword(true);
-    setCopiedPassword(false);
-  };
-
   const handleStep1Next = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isCheckingUsername) return;
@@ -83,7 +75,6 @@ export const CreateFolderWizard: React.FC<CreateFolderWizardProps> = ({
       if (check.available) {
         setNotAvailableFor(null);
         setAllowDuplicateSuffix(false);
-        ensureInitialPasswordGenerated(trimmed);
         setStep(2);
         return;
       }
@@ -99,7 +90,6 @@ export const CreateFolderWizard: React.FC<CreateFolderWizardProps> = ({
       setNotAvailableFor(null);
       setAllowDuplicateSuffix(true);
       setErrorMessage('');
-      ensureInitialPasswordGenerated(check.suggestedName);
       setStep(2);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Unable to check username.');
@@ -108,9 +98,8 @@ export const CreateFolderWizard: React.FC<CreateFolderWizardProps> = ({
     }
   };
 
-  const handleGeneratePasswordOnce = () => {
-    if (hasGeneratedPassword) return;
-    const nextPw = generateMemorableFolderPassword(folderName.trim() || 'Folder');
+  const handleGeneratePassword = () => {
+    const nextPw = generateMemorableFolderPassword(folderName.trim() || 'Folder', password || undefined);
     setPassword(nextPw);
     setHasGeneratedPassword(true);
     setShowPassword(true);
@@ -252,6 +241,9 @@ export const CreateFolderWizard: React.FC<CreateFolderWizardProps> = ({
                   setFolderName(e.target.value);
                   setNotAvailableFor(null);
                   setAllowDuplicateSuffix(false);
+                  setPassword('');
+                  setHasGeneratedPassword(false);
+                  setCopiedPassword(false);
                   setErrorMessage('');
                 }}
                 placeholder="e.g. Shiv or FunzyTech"
@@ -304,17 +296,21 @@ export const CreateFolderWizard: React.FC<CreateFolderWizardProps> = ({
                 {!hasGeneratedPassword ? (
                   <button
                     type="button"
-                    onClick={handleGeneratePasswordOnce}
+                    onClick={handleGeneratePassword}
                     className="inline-flex items-center gap-1.5 text-xs font-bold bg-[#2c1708] hover:bg-[#1e0f05] text-[#fffaf2] cursor-pointer py-1.5 px-3 rounded-lg shadow-xs transition-colors"
                   >
                     <Sparkles className="h-3.5 w-3.5" />
-                    <span>Generate Once</span>
+                    <span>Generate Password</span>
                   </button>
                 ) : (
-                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-800 px-2 py-1">
-                    <ShieldCheck className="h-3.5 w-3.5" />
-                    Generated Once
-                  </span>
+                  <button
+                    type="button"
+                    onClick={handleGeneratePassword}
+                    className="inline-flex items-center gap-1.5 text-xs font-bold bg-[#2c1708] hover:bg-[#1e0f05] text-[#fffaf2] cursor-pointer py-1.5 px-3 rounded-lg shadow-xs transition-colors"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    <span>Re-generate Password</span>
+                  </button>
                 )}
 
                 {password && (
@@ -351,7 +347,7 @@ export const CreateFolderWizard: React.FC<CreateFolderWizardProps> = ({
                   setPassword(e.target.value);
                   setCopiedPassword(false);
                 }}
-                placeholder="Click Generate or enter a strong password"
+                placeholder="Click Generate Password or enter manually"
                 className="w-full pl-3.5 pr-11 py-3 rounded-xl bg-white/95 border border-[#a68d6a]/35 font-mono text-sm font-medium text-[#241407] placeholder-[#9c8269] placeholder:font-sans focus:outline-none focus:ring-2 focus:ring-[#593e28]"
               />
               <button

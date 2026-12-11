@@ -1,9 +1,13 @@
+import bcrypt from 'bcryptjs';
 import { beginGlobalLoad } from '../components/TopProgressBar';
 import {
   adminDeletePublicFolderFromFirestore,
+  adminSyncFolderSuspendToFirestore,
   adminSyncPublicFolderUpdateToFirestore,
+  fetchFolderVaultFromFirestore,
   fetchPublicFolderBySlugOrIdFromFirestore,
   fetchPublicFoldersFromFirestore,
+  syncFolderVaultToFirestore,
   syncPublicFolderToFirestore,
 } from '../firebase';
 
@@ -116,15 +120,26 @@ export interface UploadProgressInfo {
 }
 
 // In-memory short-lived session token map (never persisted to localStorage/sessionStorage)
-const folderSessions = new Map<string, { token: string; role: 'visitor' | 'creator' }>();
+const folderSessions = new Map<string, { token: string; role: 'visitor' | 'creator'; staticOnly?: boolean; folder?: PublicFolderItem }>();
 let adminSessionToken: string | null = null;
 
-export function getFolderSession(folderId: string): { token: string; role: 'visitor' | 'creator' } | null {
-  return folderSessions.get(folderId) || null;
+export function getFolderSession(folderId: string): { token: string; role: 'visitor' | 'creator'; staticOnly?: boolean } | null {
+  const s = folderSessions.get(folderId);
+  return s ? { token: s.token, role: s.role, staticOnly: s.staticOnly } : null;
 }
 
-export function setFolderSession(folderId: string, token: string, role: 'visitor' | 'creator'): void {
-  folderSessions.set(folderId, { token, role });
+export function setFolderSession(
+  folderId: string,
+  token: string,
+  role: 'visitor' | 'creator',
+  staticFolder?: PublicFolderItem
+): void {
+  folderSessions.set(folderId, {
+    token,
+    role,
+    staticOnly: Boolean(staticFolder),
+    folder: staticFolder,
+  });
 }
 
 export function clearFolderSession(folderId: string): void {
@@ -431,36 +446,60 @@ export async function searchSimilarFolders(query: string): Promise<{ folders: Pu
     const trimmed = query.trim();
     if (!trimmed) return { folders: [] };
 
-    try {
-      const qs = new URLSearchParams();
-      qs.set('q', trimmed);
-      const res = await fetch(apiUrl(`/api/folders/search?${qs.toString()}`));
-      const data = await parseJsonSafe(res);
-      if (Array.isArray(data?.folders)) {
-        return { folders: data.folders };
+    const [apiRes, firestoreRes] = await Promise.allSettled([
+      (async () => {
+        const qs = new URLSearchParams();
+        qs.set('q', trimmed);
+        const res = await fetch(apiUrl(`/api/folders/search?${qs.toString()}`));
+        const data = await parseJsonSafe(res);
+        return Array.isArray(data?.folders) ? (data.folders as PublicFolderItem[]) : [];
+      })(),
+      fetchPublicFoldersFromFirestore(),
+    ]);
+
+    const mergedById = new Map<string, PublicFolderItem>();
+
+    if (apiRes.status === 'fulfilled') {
+      for (const item of apiRes.value) {
+        mergedById.set(item.id, item);
       }
-    } catch {
-      // Fallback to Firestore public folder index when static host has no live backend
     }
 
-    const indexed = await fetchPublicFoldersFromFirestore();
-    const scored: PublicFolderItem[] = indexed
-      .map((row) => ({
-        id: row.id,
-        slug: row.slug,
-        name: row.name,
-        createdAt: row.createdAt,
-        quotaBytes: 100 * 1024 * 1024 * 1024,
-        fileCount: row.fileCount,
-        usedBytes: row.usedBytes,
-        passwordProtected: true,
-        matchScore: scoreFolderSimilarityClient(trimmed, row.name, row.slug),
-      }))
-      .filter((row) => (row.matchScore || 0) >= 40)
+    if (firestoreRes.status === 'fulfilled') {
+      for (const row of firestoreRes.value) {
+        if (mergedById.has(row.id)) continue;
+        const matchScore = scoreFolderSimilarityClient(trimmed, row.name, row.slug);
+        if (matchScore < 40) continue;
+        mergedById.set(row.id, {
+          id: row.id,
+          slug: row.slug,
+          name: row.name,
+          createdAt: row.createdAt,
+          quotaBytes: 100 * 1024 * 1024 * 1024,
+          fileCount: row.fileCount,
+          usedBytes: row.usedBytes,
+          passwordProtected: true,
+          matchScore,
+        });
+      }
+    }
+
+    const combined = Array.from(mergedById.values())
       .sort((a, b) => (b.matchScore || 0) - (a.matchScore || 0) || b.createdAt.localeCompare(a.createdAt))
-      .slice(0, 12);
-    return { folders: scored };
+      .slice(0, 16);
+
+    return { folders: combined };
   });
+}
+
+function buildLocalSlug(rawName: string): string {
+  return (
+    rawName
+      .trim()
+      .replace(/[^a-zA-Z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 60) || 'Folder'
+  );
 }
 
 export async function checkFolderUsername(name: string): Promise<{
@@ -471,52 +510,76 @@ export async function checkFolderUsername(name: string): Promise<{
 }> {
   return withGlobalLoad(async () => {
     const trimmed = name.trim();
-    try {
-      const qs = new URLSearchParams();
-      qs.set('name', trimmed);
-      const res = await fetch(apiUrl(`/api/folders/check-username?${qs.toString()}`));
-      return await parseJsonSafe(res);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (msg.includes('2 to 80')) throw err;
-      const indexed = await fetchPublicFoldersFromFirestore().catch(() => []);
-      const cleanSlug = trimmed
-        .replace(/[^a-zA-Z0-9]+/g, '-')
-        .replace(/^-+|-+$/g, '')
-        .slice(0, 60) || 'Folder';
-      const isTaken = indexed.some(
-        (f) => f.slug.toLowerCase() === cleanSlug.toLowerCase() || f.name.toLowerCase() === trimmed.toLowerCase()
-      );
-      if (!isTaken) {
-        return { available: true, slug: cleanSlug, suggestedName: trimmed, suggestedSlug: cleanSlug };
-      }
-      const lastChar = trimmed.slice(-1);
-      const repeatChar = /[a-zA-Z0-9]/.test(lastChar) ? lastChar : 'a';
-      let candidate = trimmed;
-      for (let i = 0; i < 15; i++) {
-        candidate = `${candidate}${repeatChar}`;
-        const candSlug =
-          candidate
-            .replace(/[^a-zA-Z0-9]+/g, '-')
-            .replace(/^-+|-+$/g, '')
-            .slice(0, 60) || 'Folder';
-        if (!indexed.some((f) => f.slug.toLowerCase() === candSlug.toLowerCase())) {
-          return {
-            available: false,
-            slug: cleanSlug,
-            suggestedName: candidate,
-            suggestedSlug: candSlug,
-          };
-        }
-      }
-      return {
-        available: false,
-        slug: cleanSlug,
-        suggestedName: `${trimmed}${repeatChar}`,
-        suggestedSlug: `${cleanSlug}${repeatChar}`,
-      };
+    if (trimmed.length < 2 || trimmed.length > 80) {
+      throw new Error('Folder username must be 2 to 80 characters.');
     }
+
+    const [apiRes, fbRes] = await Promise.allSettled([
+      (async () => {
+        const qs = new URLSearchParams();
+        qs.set('name', trimmed);
+        const res = await fetch(apiUrl(`/api/folders/check-username?${qs.toString()}`));
+        return (await parseJsonSafe(res)) as {
+          available: boolean;
+          slug: string;
+          suggestedName: string;
+          suggestedSlug: string;
+        };
+      })(),
+      fetchPublicFoldersFromFirestore(),
+    ]);
+
+    const indexed = fbRes.status === 'fulfilled' ? fbRes.value : [];
+    const isTakenInFirestore = (candName: string, candSlug: string) =>
+      indexed.some(
+        (f) => f.slug.toLowerCase() === candSlug.toLowerCase() || f.name.toLowerCase() === candName.toLowerCase()
+      );
+
+    if (apiRes.status === 'fulfilled') {
+      const apiCheck = apiRes.value;
+      if (apiCheck.available && !isTakenInFirestore(trimmed, apiCheck.slug)) {
+        return apiCheck;
+      }
+      if (!apiCheck.available && !isTakenInFirestore(apiCheck.suggestedName, apiCheck.suggestedSlug)) {
+        return apiCheck;
+      }
+    }
+
+    const cleanSlug = buildLocalSlug(trimmed);
+    const takenByApi = apiRes.status === 'fulfilled' && !apiRes.value.available;
+    if (!takenByApi && !isTakenInFirestore(trimmed, cleanSlug)) {
+      return { available: true, slug: cleanSlug, suggestedName: trimmed, suggestedSlug: cleanSlug };
+    }
+
+    const lastChar = trimmed.slice(-1);
+    const repeatChar = /[a-zA-Z0-9]/.test(lastChar) ? lastChar : 'a';
+    let candidate = trimmed;
+    for (let i = 0; i < 20; i++) {
+      candidate = `${candidate}${repeatChar}`.slice(0, 80);
+      const candSlug = buildLocalSlug(candidate);
+      if (!isTakenInFirestore(candidate, candSlug)) {
+        return {
+          available: false,
+          slug: cleanSlug,
+          suggestedName: candidate,
+          suggestedSlug: candSlug,
+        };
+      }
+    }
+
+    return {
+      available: false,
+      slug: cleanSlug,
+      suggestedName: `${trimmed}${repeatChar}`,
+      suggestedSlug: `${cleanSlug}${repeatChar}`,
+    };
   });
+}
+
+function generateRandomHexId(): string {
+  const bytes = new Uint8Array(6);
+  window.crypto.getRandomValues(bytes);
+  return 'fld_' + Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 export async function createCloudFolder(input: {
@@ -530,19 +593,83 @@ export async function createCloudFolder(input: {
   sessionToken: null;
 }> {
   return withGlobalLoad(async () => {
-    const res = await fetch(apiUrl('/api/folders'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(input),
-    });
-    const data = await parseJsonSafe(res);
-    clearFolderSession(data.folder.id);
-    void syncPublicFolderToFirestore({
-      id: data.folder.id,
-      slug: data.folder.slug || data.folder.id,
-      name: data.folder.name,
-    });
-    return data;
+    const cloudPasswordHash = await bcrypt.hash(input.password, 10);
+    const quotaBytes = 100 * 1024 * 1024 * 1024;
+
+    try {
+      const res = await fetch(apiUrl('/api/folders'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(input),
+      });
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (ct.includes('application/json')) {
+        const data = await parseJsonSafe(res);
+        clearFolderSession(data.folder.id);
+        await Promise.allSettled([
+          syncPublicFolderToFirestore({
+            id: data.folder.id,
+            slug: data.folder.slug || data.folder.id,
+            name: data.folder.name,
+          }),
+          syncFolderVaultToFirestore({
+            id: data.folder.id,
+            slug: data.folder.slug || data.folder.id,
+            name: data.folder.name,
+            passwordHash: cloudPasswordHash,
+            quotaBytes: data.folder.quotaBytes || quotaBytes,
+          }),
+        ]);
+        return data;
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (
+        msg &&
+        !msg.includes('unreachable') &&
+        !msg.includes('non-JSON') &&
+        !msg.includes('Failed to fetch') &&
+        !msg.includes('Load failed') &&
+        !msg.includes('NetworkError')
+      ) {
+        throw err;
+      }
+    }
+
+    // Static GitHub Pages fallback (no Express server): persist durably in Firestore
+    const check = await checkFolderUsername(input.name);
+    let finalName = input.name.trim();
+    let finalSlug = check.slug;
+    if (!check.available) {
+      if (!input.allowDuplicateSuffix) {
+        throw new Error('Not Available');
+      }
+      finalName = check.suggestedName;
+      finalSlug = check.suggestedSlug;
+    }
+
+    const folderId = generateRandomHexId();
+    const nowIso = new Date().toISOString();
+    await syncPublicFolderToFirestore({ id: folderId, slug: finalSlug, name: finalName }, true);
+    await syncFolderVaultToFirestore(
+      { id: folderId, slug: finalSlug, name: finalName, passwordHash: cloudPasswordHash, quotaBytes },
+      true
+    );
+
+    return {
+      folder: {
+        id: folderId,
+        slug: finalSlug,
+        name: finalName,
+        createdAt: nowIso,
+        quotaBytes,
+        fileCount: 0,
+        usedBytes: 0,
+        passwordProtected: true,
+        staticFallback: true,
+      },
+      sessionToken: null,
+    };
   });
 }
 
@@ -552,24 +679,50 @@ export async function getFolderMeta(folderIdOrSlug: string): Promise<{ folder: P
       const res = await fetch(apiUrl(`/api/folders/${encodeURIComponent(folderIdOrSlug)}/meta`));
       const ct = (res.headers.get('content-type') || '').toLowerCase();
       if (ct.includes('application/json')) {
-        return await parseJsonSafe(res);
+        if (res.ok) {
+          return await parseJsonSafe(res);
+        }
+        if (res.status === 403) {
+          await parseJsonSafe(res);
+        }
+        // If Express returned 404 (e.g. fresh container), check Firestore below
       }
-      // Static host (e.g. GitHub Pages without Express API attached) returned HTML
-    } catch {
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.toLowerCase().includes('suspended')) {
+        throw err;
+      }
       // Network/unreachable backend: fall back to Firestore public folder index
     }
 
-    const fbFolder = await fetchPublicFolderBySlugOrIdFromFirestore(folderIdOrSlug);
-    if (fbFolder) {
+    const [fbFolder, vaultDoc] = await Promise.all([
+      fetchPublicFolderBySlugOrIdFromFirestore(folderIdOrSlug),
+      fetchFolderVaultFromFirestore(folderIdOrSlug).catch(() => null),
+    ]);
+
+    if (vaultDoc?.isSuspended) {
+      throw new Error('This folder has been suspended by an administrator.');
+    }
+
+    const resolved = fbFolder || (vaultDoc ? {
+      id: vaultDoc.id,
+      slug: vaultDoc.slug,
+      name: vaultDoc.name,
+      fileCount: 0,
+      usedBytes: 0,
+      createdAt: vaultDoc.createdAt,
+    } : null);
+
+    if (resolved) {
       return {
         folder: {
-          id: fbFolder.id,
-          slug: fbFolder.slug,
-          name: fbFolder.name,
-          createdAt: fbFolder.createdAt,
-          quotaBytes: 100 * 1024 * 1024 * 1024,
-          fileCount: fbFolder.fileCount,
-          usedBytes: fbFolder.usedBytes,
+          id: resolved.id,
+          slug: resolved.slug,
+          name: resolved.name,
+          createdAt: resolved.createdAt,
+          quotaBytes: vaultDoc?.quotaBytes || 100 * 1024 * 1024 * 1024,
+          fileCount: resolved.fileCount,
+          usedBytes: resolved.usedBytes,
           passwordProtected: true,
           staticFallback: true,
         },
@@ -602,14 +755,90 @@ export async function unlockFolder(
   mode: 'visitor' | 'creator' = 'visitor'
 ): Promise<{ role: 'visitor' | 'creator'; sessionToken: string; folder: PublicFolderItem }> {
   return withGlobalLoad(async () => {
-    const res = await fetch(apiUrl(`/api/folders/${encodeURIComponent(folderIdOrSlug)}/unlock`), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ secret, mode }),
-    });
-    const data = await parseJsonSafe(res);
-    setFolderSession(data.folder.id, data.sessionToken, data.role);
-    return data;
+    let backendOffline = false;
+    let backendNotFound = false;
+
+    try {
+      const res = await fetch(apiUrl(`/api/folders/${encodeURIComponent(folderIdOrSlug)}/unlock`), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ secret, mode }),
+      });
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (ct.includes('application/json')) {
+        if (res.ok) {
+          const data = await parseJsonSafe(res);
+          setFolderSession(data.folder.id, data.sessionToken, data.role);
+          return data;
+        }
+        if (res.status === 404) {
+          backendNotFound = true;
+        } else {
+          // 401 wrong password, 403 suspended, 429 rate limited -> surface directly
+          await parseJsonSafe(res);
+        }
+      } else {
+        backendOffline = true;
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (
+        msg.includes('Incorrect') ||
+        msg.includes('suspended') ||
+        msg.includes('attempts') ||
+        msg.includes('Locked')
+      ) {
+        throw err;
+      }
+      backendOffline = true;
+    }
+
+    // If live Express server didn't have the folder in SQLite (404), ask Express to restore-unlock directly from Firestore
+    if (backendNotFound) {
+      const restoreRes = await fetch(apiUrl(`/api/folders/${encodeURIComponent(folderIdOrSlug)}/restore-unlock`), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ secret, mode }),
+      });
+      const restoreData = await parseJsonSafe(restoreRes);
+      setFolderSession(restoreData.folder.id, restoreData.sessionToken, restoreData.role);
+      return restoreData;
+    }
+
+    // Static GitHub Pages fallback (Express unavailable): verify directly against Firestore folder_vaults
+    if (backendOffline) {
+      const vault = await fetchFolderVaultFromFirestore(folderIdOrSlug);
+      if (!vault) {
+        throw new Error('Folder lock record is unavailable on this static host.');
+      }
+      if (vault.isSuspended) {
+        throw new Error('This folder is currently suspended.');
+      }
+      const ok = await bcrypt.compare(secret, vault.passwordHash);
+      if (!ok) {
+        throw new Error('Incorrect password.');
+      }
+      const folderObj: PublicFolderItem = {
+        id: vault.id,
+        slug: vault.slug,
+        name: vault.name,
+        createdAt: vault.createdAt,
+        quotaBytes: vault.quotaBytes,
+        fileCount: 0,
+        usedBytes: 0,
+        passwordProtected: true,
+        staticFallback: true,
+      };
+      const staticToken = `static_cloud_${vault.id}`;
+      setFolderSession(vault.id, staticToken, 'visitor', folderObj);
+      return {
+        role: 'visitor',
+        sessionToken: staticToken,
+        folder: folderObj,
+      };
+    }
+
+    throw new Error('Folder unlock failed.');
   });
 }
 
@@ -650,14 +879,21 @@ export async function listFolderFiles(
   folder: PublicFolderItem;
   files: VaultFileItem[];
 }> {
-  const sess = getFolderSession(folderId);
-  if (!sess) throw new Error('Unauthorized');
+  const sessEntry = folderSessions.get(folderId);
+  if (!sessEntry) throw new Error('Unauthorized');
+  if (sessEntry.staticOnly && sessEntry.folder) {
+    return {
+      role: sessEntry.role,
+      folder: sessEntry.folder,
+      files: [],
+    };
+  }
   const qs = new URLSearchParams();
   if (options.search) qs.set('search', options.search);
   if (options.sort) qs.set('sort', options.sort);
   if (options.trash) qs.set('trash', '1');
   const res = await fetch(apiUrl(`/api/folders/${encodeURIComponent(folderId)}/files?${qs.toString()}`), {
-    headers: { Authorization: `Bearer ${sess.token}` },
+    headers: { Authorization: `Bearer ${sessEntry.token}` },
   });
   if (res.status === 401 || res.status === 403) {
     clearFolderSession(folderId);
@@ -962,6 +1198,7 @@ export async function adminToggleFolderSuspend(folderId: string, suspend: boolea
       body: JSON.stringify({ suspend, reason }),
     });
     await parseJsonSafe(res);
+    void adminSyncFolderSuspendToFirestore(folderId, suspend);
   });
 }
 
@@ -1033,7 +1270,14 @@ export async function adminUpdateFolder(
     });
     const data = await parseJsonSafe(res);
     if (data?.folder) {
-      void adminSyncPublicFolderUpdateToFirestore(data.folder);
+      const passwordHash =
+        input.resetPasswordAuthorized && input.newPassword
+          ? await bcrypt.hash(input.newPassword, 10)
+          : undefined;
+      void adminSyncPublicFolderUpdateToFirestore({
+        ...data.folder,
+        passwordHash,
+      });
     }
     return data;
   });

@@ -229,6 +229,73 @@
         "updatedAt"
       ]
     },
+    "FolderVault": {
+      "title": "FolderVault",
+      "description": "Durable cloud folder lock record storing only a salted bcrypt hash (never plaintext password) so folders and passwords never disappear across restarts or static hosting",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Unique folder identifier"
+        },
+        "slug": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 96,
+          "pattern": "^[a-zA-Z0-9-]+$",
+          "description": "Permanent URL slug for the folder"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Display name of the folder"
+        },
+        "passwordHash": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 120,
+          "pattern": "^\\$2[aby]\\$\\d{2}\\$[./A-Za-z0-9]{53}$",
+          "description": "Salted bcrypt hash of the locked folder password"
+        },
+        "quotaBytes": {
+          "type": "number",
+          "description": "Storage quota in bytes"
+        },
+        "isSuspended": {
+          "type": "boolean",
+          "description": "Admin moderation suspension state"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server timestamp when folder was created"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server timestamp of last update"
+        },
+        "passwordLockedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server timestamp when folder password was locked"
+        }
+      },
+      "required": [
+        "id",
+        "slug",
+        "name",
+        "passwordHash",
+        "quotaBytes",
+        "isSuspended",
+        "createdAt",
+        "updatedAt",
+        "passwordLockedAt"
+      ]
+    },
     "ReferralRedemption": {
       "title": "ReferralRedemption",
       "description": "Authoritative immutable record of a confirmed referral redemption transaction",
@@ -257,6 +324,10 @@
     "/public_folders/{folderId}": {
       "schema": "PublicFolder",
       "description": "Public searchable cloud folder directory index (no passwords, PII, or file URLs)"
+    },
+    "/folder_vaults/{folderId}": {
+      "schema": "FolderVault",
+      "description": "Durable cloud folder lock record with immutable salted bcrypt hash (no public listing; admin-only updates/deletes)"
     },
     "/referrals/{referralId}": {
       "schema": "Referral",

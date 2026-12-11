@@ -108,7 +108,7 @@ const ADMIN_COOKIE_NAME = 'ft3_admin_sess';
 const DEFAULT_PUBLIC_SITE_ORIGIN = 'https://funzytech.github.io/1-1';
 const SEO_TITLE = 'Shiv Kumar | Tech & Beyond';
 const SEO_DESCRIPTION = 'A Little Space, A Bigger Vision. Created with Purpose, Built for the Future.';
-const SEO_PROFILE_REL_PATH = '/assets/aistudio/IMG_20261210_192106_618f9b27.jpg';
+const SEO_PROFILE_REL_PATH = '/assets/aistudio/og_profile_preview.jpg';
 
 function parseCookies(req: express.Request): Record<string, string> {
   const raw = req.headers.cookie;
@@ -186,9 +186,12 @@ function resolvePublicBaseForSeo(req: express.Request): { canonicalOrigin: strin
   const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
   const isLocalHost = !rawHost || /^(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$/i.test(rawHost);
   if (!isLocalHost) {
-    const proto = isSecureRequest(req) ? 'https' : 'https';
-    const base = `${proto}://${rawHost}`;
+    const base = `https://${rawHost}`;
     return { canonicalOrigin: base, canonicalBase: base };
+  }
+  const appUrl = String(process.env.APP_URL || '').trim().replace(/\/+$/, '');
+  if (/^https?:\/\//i.test(appUrl) && !/^(https?:\/\/)(localhost|127\.0\.0\.1|0\.0\.0\.0)/i.test(appUrl)) {
+    return { canonicalOrigin: appUrl, canonicalBase: appUrl };
   }
   return {
     canonicalOrigin: DEFAULT_PUBLIC_SITE_ORIGIN,
@@ -292,6 +295,136 @@ function getFolderUsageBytes(folderId: string): number {
     .prepare('SELECT COALESCE(SUM(size_bytes), 0) AS total FROM files WHERE folder_id = ? AND deleted_at IS NULL')
     .get(folderId) as { total: number };
   return Number(row?.total || 0);
+}
+
+interface CloudPublicFolderDoc {
+  id: string;
+  slug: string;
+  name: string;
+  fileCount: number;
+  usedBytes: number;
+  createdAt: string;
+}
+
+interface CloudFolderVaultDoc {
+  id: string;
+  slug: string;
+  name: string;
+  passwordHash: string;
+  quotaBytes: number;
+  isSuspended: boolean;
+  createdAt: string;
+}
+
+function getFirebaseRestBase(): { rootUrl: string; apiKey: string } | null {
+  try {
+    const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as {
+      projectId?: string;
+      firestoreDatabaseId?: string;
+      apiKey?: string;
+    };
+    if (!cfg.projectId || !cfg.firestoreDatabaseId || !cfg.apiKey) return null;
+    return {
+      rootUrl: `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(cfg.projectId)}/databases/${encodeURIComponent(cfg.firestoreDatabaseId)}/documents`,
+      apiKey: cfg.apiKey,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function decodeFirestoreField(field: Record<string, unknown> | undefined): unknown {
+  if (!field || typeof field !== 'object') return undefined;
+  if ('stringValue' in field) return field.stringValue;
+  if ('integerValue' in field) return Number(field.integerValue);
+  if ('doubleValue' in field) return Number(field.doubleValue);
+  if ('booleanValue' in field) return Boolean(field.booleanValue);
+  if ('timestampValue' in field) return field.timestampValue;
+  return undefined;
+}
+
+async function fetchFirestorePublicFoldersRest(): Promise<CloudPublicFolderDoc[]> {
+  const cfg = getFirebaseRestBase();
+  if (!cfg) return [];
+  try {
+    const res = await fetch(`${cfg.rootUrl}:runQuery?key=${encodeURIComponent(cfg.apiKey)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: 'public_folders' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'fileCount' },
+              op: 'GREATER_THAN_OR_EQUAL',
+              value: { integerValue: '0' },
+            },
+          },
+          limit: 250,
+        },
+      }),
+    });
+    if (!res.ok) return [];
+    const rows = (await res.json()) as Array<{ document?: { name?: string; fields?: Record<string, Record<string, unknown>> } }>;
+    if (!Array.isArray(rows)) return [];
+    const out: CloudPublicFolderDoc[] = [];
+    for (const item of rows) {
+      const fields = item?.document?.fields;
+      if (!fields) continue;
+      const docIdFromPath = String(item.document?.name || '').split('/').pop() || '';
+      const id = String(decodeFirestoreField(fields.id) || docIdFromPath);
+      const slug = String(decodeFirestoreField(fields.slug) || id);
+      const name = String(decodeFirestoreField(fields.name) || '');
+      const fileCount = Number(decodeFirestoreField(fields.fileCount) || 0);
+      const usedBytes = Number(decodeFirestoreField(fields.usedBytes) || 0);
+      const createdAt = String(decodeFirestoreField(fields.createdAt) || new Date().toISOString());
+      if (id && name.length >= 2) {
+        out.push({ id, slug, name, fileCount, usedBytes, createdAt });
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+async function fetchFirestoreFolderVaultRest(idOrSlug: string): Promise<CloudFolderVaultDoc | null> {
+  const cfg = getFirebaseRestBase();
+  if (!cfg) return null;
+  const trimmed = idOrSlug.trim();
+  if (!trimmed) return null;
+
+  let folderId = /^fld_[a-zA-Z0-9]{8,24}$/.test(trimmed) ? trimmed : '';
+  if (!folderId) {
+    const pubRows = await fetchFirestorePublicFoldersRest();
+    const match = pubRows.find(
+      (r) => r.id.toLowerCase() === trimmed.toLowerCase() || r.slug.toLowerCase() === trimmed.toLowerCase()
+    );
+    if (!match) return null;
+    folderId = match.id;
+  }
+
+  try {
+    const res = await fetch(
+      `${cfg.rootUrl}/folder_vaults/${encodeURIComponent(folderId)}?key=${encodeURIComponent(cfg.apiKey)}`
+    );
+    if (!res.ok) return null;
+    const docData = (await res.json()) as { fields?: Record<string, Record<string, unknown>> };
+    const fields = docData?.fields;
+    if (!fields) return null;
+    const id = String(decodeFirestoreField(fields.id) || folderId);
+    const slug = String(decodeFirestoreField(fields.slug) || id);
+    const name = String(decodeFirestoreField(fields.name) || '');
+    const passwordHash = String(decodeFirestoreField(fields.passwordHash) || '');
+    const quotaBytes = Number(decodeFirestoreField(fields.quotaBytes) || FOLDER_QUOTA_BYTES);
+    const isSuspended = Boolean(decodeFirestoreField(fields.isSuspended));
+    const createdAt = String(decodeFirestoreField(fields.createdAt) || new Date().toISOString());
+    if (!id || !name || !passwordHash) return null;
+    return { id, slug, name, passwordHash, quotaBytes, isSuspended, createdAt };
+  } catch {
+    return null;
+  }
 }
 
 async function startServer() {
@@ -548,7 +681,7 @@ async function startServer() {
     }
   });
 
-  app.get('/api/folders/check-username', (req, res) => {
+  app.get('/api/folders/check-username', async (req, res) => {
     try {
       const name = typeof req.query.name === 'string' ? req.query.name.trim() : '';
       if (name.length < 2 || name.length > 80) {
@@ -557,7 +690,15 @@ async function startServer() {
       }
 
       const check = isFolderSlugAvailable(name);
-      if (check.available) {
+      const cloudFolders = await fetchFirestorePublicFoldersRest();
+      const cloudTaken = (targetName: string, targetSlug: string) =>
+        cloudFolders.some(
+          (cf) =>
+            cf.slug.toLowerCase() === targetSlug.toLowerCase() ||
+            cf.name.toLowerCase() === targetName.toLowerCase()
+        );
+
+      if (check.available && !cloudTaken(name, check.slug)) {
         res.json({
           available: true,
           slug: check.slug,
@@ -567,12 +708,24 @@ async function startServer() {
         return;
       }
 
-      const suggestion = suggestDuplicateLastCharFolderName(name);
+      let candidate = suggestDuplicateLastCharFolderName(name);
+      const lastChar = name.slice(-1);
+      const repeatChar = /[a-zA-Z0-9]/.test(lastChar) ? lastChar : candidate.slug.slice(-1) || 'a';
+      let guard = 0;
+      while (
+        guard < 20 &&
+        (!isFolderSlugAvailable(candidate.name).available || cloudTaken(candidate.name, candidate.slug))
+      ) {
+        const nextName = `${candidate.name}${repeatChar}`.slice(0, 80);
+        candidate = { name: nextName, slug: slugifyFolderName(nextName) };
+        guard++;
+      }
+
       res.json({
         available: false,
         slug: check.slug,
-        suggestedName: suggestion.name,
-        suggestedSlug: suggestion.slug,
+        suggestedName: candidate.name,
+        suggestedSlug: candidate.slug,
       });
     } catch (err) {
       logSystemError('check_username', err);
@@ -888,6 +1041,107 @@ async function startServer() {
       });
     } catch (err) {
       logSystemError('unlock_folder', err);
+      res.status(500).json({ error: 'Verification failed due to a server error.' });
+    }
+  });
+
+  app.post('/api/folders/:folderId/restore-unlock', async (req, res) => {
+    const idOrSlug = String(req.params.folderId || '').trim();
+    if (!idOrSlug) {
+      res.status(404).json({ error: 'Folder not found.' });
+      return;
+    }
+
+    // Never overwrite an already-present SQLite folder
+    const existingLocal = resolveFolderRowByIdOrSlug(idOrSlug);
+    if (existingLocal && !existingLocal.deletedAt) {
+      res.status(409).json({ error: 'Folder already exists locally. Retry unlock directly.' });
+      return;
+    }
+
+    const ip = getClientIp(req);
+    const rateKey = `restore_unlock:${idOrSlug.toLowerCase()}:${hashIp(ip)}`;
+    const rateCheck = checkRateLimit(rateKey);
+    if (!rateCheck.allowed) {
+      res.status(429).json({
+        error: `Too many incorrect attempts. Try again in ${rateCheck.retryAfterSec}s.`,
+        retryAfterSec: rateCheck.retryAfterSec,
+      });
+      return;
+    }
+
+    try {
+      const secret = typeof req.body?.secret === 'string' ? req.body.secret : '';
+      if (!secret) {
+        res.status(400).json({ error: 'Password is required.' });
+        return;
+      }
+
+      const cloudVault = await fetchFirestoreFolderVaultRest(idOrSlug);
+      if (!cloudVault) {
+        res.status(404).json({ error: 'Folder lock record is unavailable on this server.' });
+        return;
+      }
+      if (cloudVault.isSuspended) {
+        res.status(403).json({ error: 'This folder is currently suspended.' });
+        return;
+      }
+
+      const isValidPw = await verifySecret(secret, cloudVault.passwordHash);
+      if (!isValidPw) {
+        const fail = recordFailedAttempt(rateKey);
+        logAudit(cloudVault.id, 'visitor', 'unlock_failed', 'Failed cloud restore-unlock attempt', ip);
+        res.status(fail.locked ? 429 : 401).json({
+          error: fail.locked
+            ? `Too many incorrect attempts. Locked for ${fail.retryAfterSec}s.`
+            : `Incorrect password. ${fail.remaining} attempt(s) remaining.`,
+          retryAfterSec: fail.retryAfterSec,
+        });
+        return;
+      }
+
+      clearRateLimit(rateKey);
+
+      const placeholderKeyHash = await hashSecret(`cloud_restored_${crypto.randomBytes(16).toString('hex')}`);
+      const placeholderRecHash = await hashSecret(`cloud_restored_rec_${crypto.randomBytes(16).toString('hex')}`);
+      const nowIso = new Date().toISOString();
+
+      db.prepare(
+        `INSERT OR IGNORE INTO folders (
+          id, slug, name, creator_name, password_hash, creator_key_hash, recovery_key_hash,
+          quota_bytes, is_suspended, deleted_at, password_locked_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?)`
+      ).run(
+        cloudVault.id,
+        cloudVault.slug,
+        cloudVault.name,
+        'FT.3',
+        cloudVault.passwordHash,
+        placeholderKeyHash,
+        placeholderRecHash,
+        cloudVault.quotaBytes || FOLDER_QUOTA_BYTES,
+        cloudVault.createdAt,
+        cloudVault.createdAt,
+        nowIso
+      );
+
+      const sessionToken = issueFolderSession(cloudVault.id, 'visitor');
+      logAudit(cloudVault.id, 'visitor', 'folder_restored_unlocked', `Restored and unlocked folder "${cloudVault.name}" from Firestore vault`, ip);
+
+      res.json({
+        role: 'visitor',
+        sessionToken,
+        folder: {
+          id: cloudVault.id,
+          slug: cloudVault.slug,
+          name: cloudVault.name,
+          creatorName: 'FT.3',
+          createdAt: cloudVault.createdAt,
+          quotaBytes: cloudVault.quotaBytes || FOLDER_QUOTA_BYTES,
+        },
+      });
+    } catch (err) {
+      logSystemError('restore_unlock_folder', err);
       res.status(500).json({ error: 'Verification failed due to a server error.' });
     }
   });

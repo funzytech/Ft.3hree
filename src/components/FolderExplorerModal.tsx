@@ -120,7 +120,7 @@ export const FolderExplorerModal: React.FC<FolderExplorerModalProps> = ({
 
   const canonicalId = meta?.id || folderId;
 
-  const [session, setSession] = useState<{ token: string; role: 'visitor' | 'creator' } | null>(() =>
+  const [session, setSession] = useState<{ token: string; role: 'visitor' | 'creator'; staticOnly?: boolean } | null>(() =>
     getFolderSession(folderId)
   );
 
@@ -228,7 +228,7 @@ export const FolderExplorerModal: React.FC<FolderExplorerModalProps> = ({
     try {
       const res = await unlockFolder(canonicalId, secretInput, 'visitor');
       setMeta(res.folder);
-      setSession({ token: res.sessionToken, role: res.role });
+      setSession(getFolderSession(res.folder.id) || { token: res.sessionToken, role: res.role });
       setSecretInput('');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Incorrect password.';
@@ -749,6 +749,32 @@ export const FolderExplorerModal: React.FC<FolderExplorerModalProps> = ({
                   Retry
                 </button>
               </div>
+            ) : session.staticOnly && files.length === 0 ? (
+              <div className="rounded-2xl bg-white/80 border border-[#a68d6a]/30 py-8 px-5 text-center flex flex-col items-center gap-2.5">
+                <div className="h-11 w-11 rounded-2xl bg-emerald-700/10 text-emerald-800 flex items-center justify-center">
+                  <FolderLock className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="font-['Outfit',sans-serif] font-extrabold text-base text-[#241407]">
+                    Folder Unlocked Successfully
+                  </h3>
+                  <p className="text-xs font-medium text-[#6d5138] mt-1 max-w-sm">
+                    Password verified on Cloud Vault. This static host does not run the binary file server — open from the live backend URL to upload or download files.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearFolderSession(canonicalId);
+                    setSession(null);
+                    setFiles([]);
+                  }}
+                  className="py-2 px-4 rounded-xl bg-[#2c1708] text-[#fffaf2] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer mt-1"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  Lock Folder
+                </button>
+              </div>
             ) : files.length === 0 && !debouncedSearch ? (
               /* EMPTY FOLDER STATE -> Prominent Upload Button */
               <div
@@ -1005,34 +1031,36 @@ export const FolderExplorerModal: React.FC<FolderExplorerModalProps> = ({
               </>
             )}
 
-            {/* Folder Delete Option (Authorized after password unlock) */}
+            {/* Folder Delete Option (Authorized after password unlock on live server) */}
             <div className="flex items-center justify-between pt-2 border-t border-[#a68d6a]/25 text-[11px] font-medium text-[#7d644d]">
               <span>Original lossless quality preserved</span>
-              {!showDeleteFolderConfirm ? (
-                <button
-                  type="button"
-                  onClick={() => setShowDeleteFolderConfirm(true)}
-                  className="text-rose-800 hover:underline cursor-pointer font-semibold"
-                >
-                  Delete Folder
-                </button>
-              ) : (
-                <div className="flex items-center gap-2">
+              {!session.staticOnly && (
+                !showDeleteFolderConfirm ? (
                   <button
                     type="button"
-                    onClick={() => setShowDeleteFolderConfirm(false)}
-                    className="text-[#593e28] font-bold cursor-pointer"
+                    onClick={() => setShowDeleteFolderConfirm(true)}
+                    className="text-rose-800 hover:underline cursor-pointer font-semibold"
                   >
-                    Cancel
+                    Delete Folder
                   </button>
-                  <button
-                    type="button"
-                    onClick={handleDeleteFolder}
-                    className="text-rose-700 font-bold underline cursor-pointer"
-                  >
-                    Confirm Delete
-                  </button>
-                </div>
+                ) : (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowDeleteFolderConfirm(false)}
+                      className="text-[#593e28] font-bold cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDeleteFolder}
+                      className="text-rose-700 font-bold underline cursor-pointer"
+                    >
+                      Confirm Delete
+                    </button>
+                  </div>
+                )
               )}
             </div>
           </div>

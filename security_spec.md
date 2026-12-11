@@ -12,6 +12,10 @@
    - Public `create` enforces exact schema keys, `fileCount == 0`, `usedBytes == 0`, server timestamps `createdAt == request.time && updatedAt == request.time`, and valid slug pattern `^[a-zA-Z0-9-]+$`.
    - Public clients CANNOT overwrite, rename, or delete existing `/public_folders/{folderId}` entries; mutations/deletes require verified admin authorization (`isAdmin()`).
    - `storage.rules` defaults to full deny (`allow read, write: if false;`) so no direct public Cloud Storage reads/writes are permitted.
+4. **Durable Folder Lock Records (`/folder_vaults/{folderId}`)**:
+   - `/folder_vaults/{folderId}` stores ONLY `id`, `slug`, `name`, valid salted bcrypt `passwordHash` (`^\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}$`), `quotaBytes`, `isSuspended`, `createdAt`, `updatedAt`, `passwordLockedAt`. Plaintext passwords are NEVER stored.
+   - Public `list` is strictly denied (`isAdminEmail()` only) so hashes cannot be scraped in bulk; single-document `get` requires valid `folderId` and `isSuspended == false` (or `isAdmin()`).
+   - Public `create` is write-once (`isSuspended == false`, server timestamps `== request.time`); non-admins CANNOT update/reset `passwordHash` or delete folders (`isAdmin()` only).
 4. **PII Isolation (`/users/{userId}`)**:
    - Strictly isolated to `isOwner(userId)` or `isAdmin()`. No blanket signed-in reads.
 5. **Legacy Collections (`/referrals`, `/coupons`, `/referral_events`, `/visitors`, `/referral_redemptions`)**:
